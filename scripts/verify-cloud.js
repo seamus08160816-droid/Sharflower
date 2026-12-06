@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { chromium, expect } from '@playwright/test';
+import { DEFAULT_SETTINGS } from '../extension/shared.js';
+import { findChrome } from './chrome.js';
+
+// Uses disposable device accounts and deletes them even when verification fails.
+const base = DEFAULT_SETTINGS.serverUrl;
+const api = async (path, token, method = 'GET', body) => {
+  const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) });
+  const data = await response.json(); assert.ok(response.ok, `${response.status}: ${data.error}`); return data;
+};
+let context, ownToken, friend;
+try {
+  assert.equal((await api('/health')).ok, true);
+  context = await chromium.launchPersistentContext('', { executablePath: await findChrome(), headless: true, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'], viewport: { width: 1100, height: 850 } });
+  context.setDefaultTimeout(15_000);
+  const cdp = await context.browser().newBrowserCDPSession();
+  const { id } = await cdp.send('Extensions.loadUnpacked', { path: resolve('extension') });
+  const page = await context.newPage(); await page.goto(`chrome-extension://${id}/settings.html`);
+  const rpc = message => page.evaluate(async message => { const result = await chrome.runtime.sendMessage(message); if (!result.ok) throw new Error(result.error); return result.data; }, message);
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.getByLabel('내 이름', { exact: true }).fill('공용 서버 검증');
+  assert.equal(await page.locator('details').evaluate(e => e.open), false, 'Advanced server setup is optional');
+  await page.getByRole('button', { name: '연결하기', exact: true }).click();
+  await page.getByLabel('방 이름', { exact: true }).waitFor();
+  ownToken = await page.evaluate(async base => (await chrome.storage.local.get('credentials')).credentials[base], base);
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).connected).toBe(true);
+  assert.equal((await rpc({ type: 'GET_APP' })).transport, 'polling');
+  const password = crypto.randomUUID();
+  await page.getByLabel('방 이름', { exact: true }).fill('자동 검증 중 · 임시 방');
+  await page.getByRole('checkbox', { name: '비밀번호 사용' }).check();
+  await page.getByLabel('방 비밀번호', { exact: true }).fill(password);
+  await page.getByRole('button', { name: '방 만들기', exact: true }).click();
+  await page.locator('.room-code').waitFor();
+  const own = await rpc({ type: 'GET_APP' });
+  assert.equal(own.self.sharePlayback, true, 'New cloud accounts use the current sharing default');
+  friend = await api('/v1/session', null, 'POST', { displayName: '공용 서버 친구' });
+  const rejected = await fetch(base + '/v1/rooms/join', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${friend.token}` }, body: JSON.stringify({ code: own.room.code, password: 'wrong-password' }) });
+  assert.equal(rejected.status, 403); await rejected.text();
+  await api('/v1/rooms/join', friend.token, 'POST', { code: own.room.code, password });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.length, { timeout: 15_000 }).toBe(2);
+  const item = { type: 'track', title: '공용 서버에서 함께 듣는 곡', sourceUrl: 'https://music.youtube.com/watch?v=abcdefghijk' };
+  const rec = await api('/v1/recommendations', friend.token, 'POST', { item, requestId: crypto.randomUUID() });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.recommendation?.id, { timeout: 15_000 }).toBe(rec.id);
+  await api('/v1/me', friend.token, 'PATCH', { displayName: '프로필 변경 확인', sharePlayback: true });
+  await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: item });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.playback?.track?.title, { timeout: 15_000 }).toBe(item.title);
+  await api('/v1/playback', friend.token, 'POST', { state: 'paused', updateTitle: true, track: { ...item, title: '共有する曲名' } });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.playback?.track?.title, { timeout: 15_000 }).toBe('共有する曲名');
+  const profile = await api(`/v1/profiles/${friend.state.self.id}`, ownToken);
+  assert.equal(profile.history[0].id, rec.id); assert.equal(profile.user.displayName, '프로필 변경 확인');
+  await page.locator('.nav').getByRole('button', { name: '프로필', exact: true }).click();
+  await expect(page.getByLabel('이름', { exact: true })).toBeVisible();
+  await page.getByLabel('이름', { exact: true }).fill('클라우드 프로필 저장 확인');
+  await page.getByLabel('프로필 사진', { exact: true }).setInputFiles(resolve('extension/icons/icon-128.png'));
+  await page.getByRole('button', { name: '프로필 저장', exact: true }).click();
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.displayName).toBe('클라우드 프로필 저장 확인');
+  assert.ok((await rpc({ type: 'GET_APP' })).self.avatarUrl.startsWith('data:image/webp;base64,'));
+  await page.reload();
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).connected).toBe(true);
+  assert.equal((await rpc({ type: 'GET_APP' })).room.id, own.room.id);
+  const pageCdp = await context.newCDPSession(page);
+  await pageCdp.send('ServiceWorker.enable');
+  await pageCdp.send('ServiceWorker.stopAllWorkers');
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).connected).toBe(true);
+  assert.equal((await rpc({ type: 'GET_APP' })).room.id, own.room.id);
+  await api('/v1/presence', friend.token, 'POST', { online: false });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.online, { timeout: 15_000 }).toBe(false);
+  await mkdir('artifacts', { recursive: true });
+  await page.screenshot({ path: 'artifacts/cloud-extension.png', fullPage: true });
+  assert.deepEqual(errors, []);
+  console.log('Public HTTPS + real Chrome: name-only signup, password room, denied wrong password, polling, room-wide recommendations, playback, profile photo/name/history, reconnect and offline presence passed.');
+} finally {
+  for (const token of [ownToken, friend?.token].filter(Boolean)) await api('/v1/me', token, 'DELETE').catch(error => console.error('Test account cleanup failed:', error.message));
+  await context?.close();
+}

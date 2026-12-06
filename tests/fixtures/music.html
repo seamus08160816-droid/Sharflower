@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><title>YouTube Music adapter fixture</title></head>
+<body>
+  <h1>음악 연동 검증 페이지</h1>
+  <p>실제 YouTube Music 계정 대신 원본 플레이어 인터페이스를 제공하는 테스트 전용 페이지입니다.</p>
+  <div id="movie_player"><video></video></div>
+  <ytmusic-app></ytmusic-app><ytmusic-player-queue><div id="queue"></div></ytmusic-player-queue>
+  <ytmusic-player-bar>
+    <img class="image" width="44" height="44" alt="">
+    <a class="title" href=""></a>
+    <span class="byline"></span>
+    <button class="previous-button">이전</button>
+    <button id="play-pause-button">재생/일시정지</button>
+    <button class="next-button">다음</button>
+  </ytmusic-player-bar>
+  <script>
+    const tracks = [
+      { id: 'fixture0001', title: '첫 번째 곡', artist: '첫 아티스트' },
+      { id: 'fixture0002', title: '두 번째 곡', artist: '두 번째 아티스트' },
+      { id: 'fixture0003', title: '세 번째 곡', artist: '세 번째 아티스트' }
+    ];
+    const media = document.querySelector('video');
+    const fixture = { index: 0, queuePosition: 0, clicks: [], tracks, queueRequests: [] };
+    const queueState = { items: tracks.map((track, index) => ({ playlistPanelVideoRenderer: { videoId: track.id, selected: index === 0 } })), nextQueueItemId: 4, queueContextParams: 'fixture-context' };
+    fixture.queueState = queueState;
+    document.querySelector('#queue').queue = { store: { store: { getState: () => ({ queue: queueState }) } } };
+    document.querySelector('#queue').dispatch = action => {
+      if (action.type !== 'ADD_ITEMS') throw new Error('Unexpected queue action');
+      queueState.items.splice(action.payload.index, 0, ...action.payload.items);
+      queueState.nextQueueItemId += action.payload.items.length;
+    };
+    document.querySelector('ytmusic-app').networkManager = { async fetch(path, body) {
+      fixture.queueRequests.push({ path, body });
+      return { queueDatas: body.videoIds.filter(id => tracks.some(track => track.id === id)).map(id => ({ content: { playlistPanelVideoRenderer: { videoId: id } } })) };
+    } };
+    Object.defineProperties(fixture, {
+      paused: { get: () => media.paused },
+      position: { get: () => media.currentTime, set: value => { media.currentTime = value; } }
+    });
+    // Use an actual HTMLMediaElement: page-world property overrides are intentionally
+    // invisible to the extension's isolated world. This WAV is local silent test audio.
+    const samples = 8000 * 30;
+    const wav = new ArrayBuffer(44 + samples * 2);
+    const data = new DataView(wav);
+    const text = (offset, value) => { for (let i = 0; i < value.length; i++) data.setUint8(offset + i, value.charCodeAt(i)); };
+    text(0, 'RIFF'); data.setUint32(4, 36 + samples * 2, true); text(8, 'WAVE'); text(12, 'fmt ');
+    data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, 1, true);
+    data.setUint32(24, 8000, true); data.setUint32(28, 16000, true); data.setUint16(32, 2, true); data.setUint16(34, 16, true);
+    text(36, 'data'); data.setUint32(40, samples * 2, true);
+    media.loop = true;
+    media.src = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+    function update() {
+      queueState.items.forEach((item, index) => { item.playlistPanelVideoRenderer.selected = index === fixture.queuePosition; });
+      const track = tracks[fixture.index];
+      const link = document.querySelector('.title');
+      link.textContent = track.title;
+      link.href = `https://music.youtube.com/watch?v=${track.id}`;
+      document.querySelector('.byline').textContent = track.artist;
+      document.querySelector('img.image').src = `https://lh3.googleusercontent.com/sharflower-fixture-${fixture.index}`;
+      history.replaceState(null, '', link.href);
+      media.dispatchEvent(new Event(fixture.paused ? 'pause' : 'playing'));
+    }
+    document.querySelector('#movie_player').getVideoData = () => {
+      const track = tracks[fixture.index];
+      return { video_id: track.id, title: track.title, author: track.artist };
+    };
+    document.querySelector('#play-pause-button').addEventListener('click', async () => {
+      fixture.clicks.push('play-pause');
+      if (media.paused) await media.play(); else media.pause();
+      update();
+    });
+    document.querySelector('.next-button').addEventListener('click', () => {
+      fixture.clicks.push('next'); fixture.queuePosition = (fixture.queuePosition + 1) % queueState.items.length;
+      fixture.index = tracks.findIndex(track => track.id === queueState.items[fixture.queuePosition].playlistPanelVideoRenderer.videoId);
+      fixture.position = 0; update();
+    });
+    document.querySelector('.previous-button').addEventListener('click', () => {
+      fixture.clicks.push('previous');
+      if (fixture.position > 3) fixture.position = 0;
+      else {
+        fixture.queuePosition = (fixture.queuePosition + queueState.items.length - 1) % queueState.items.length;
+        fixture.index = tracks.findIndex(track => track.id === queueState.items[fixture.queuePosition].playlistPanelVideoRenderer.videoId);
+      }
+      update();
+    });
+    window.fixture = fixture;
+    update();
+    media.play();
+  </script>
+</body></html>

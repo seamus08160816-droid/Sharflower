@@ -1,0 +1,13 @@
+# Sharflower 공용 공유 서버
+
+https://sharflower-music-rooms.lucidchant5.chatgpt.site
+
+Cloudflare Workers ESM + D1 API. Sites가 `DB` 바인딩과 `drizzle/` 마이그레이션을 적용합니다. 방·기기 세션·프로필·추천은 데이터베이스에 보관하며 Worker 메모리에 의존하지 않습니다. 공용 상태 전송은 3초 HTTP 폴링과 20초 접속 확인, 65초 유효기간을 사용합니다. 로컬 Node/WebSocket 서버는 상위 `server/`에 있습니다.
+
+- 소스: `worker/index.js`
+- 빌드: `npm run build`
+- 산출물 검증: `npm run validate`
+- API 검증: 상위 프로젝트에서 `node --test tests/cloud.test.js`
+- 운영 연결 검증: 상위 프로젝트에서 `node scripts/verify-cloud.js`
+
+D1 마이그레이션은 Sites 배포 과정에서 적용합니다. 배포는 Sites의 source helper로 빌드·커밋·전송·패키징한 후 저장된 버전을 배포합니다. 기기 토큰이나 로컬 `.data` 데이터베이스를 소스 또는 아카이브에 넣지 않습니다.

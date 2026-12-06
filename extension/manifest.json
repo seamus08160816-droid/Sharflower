@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Sharflower",
+  "version": "0.6.0",
+  "description": "같은 방 친구들의 재생 음악과 추천곡을 확인합니다.",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "scripting", "alarms"],
+  "host_permissions": ["https://music.youtube.com/*", "https://sharflower-music-rooms.lucidchant5.chatgpt.site/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
+  "action": { "default_popup": "popup.html", "default_title": "Sharflower 설정", "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" } },
+  "options_page": "settings.html",
+  "content_scripts": [
+    { "matches": ["https://music.youtube.com/*"], "js": ["music-bridge.js"], "world": "MAIN", "run_at": "document_idle" },
+    { "matches": ["https://music.youtube.com/*"], "js": ["music-source.js", "overlay.js"], "run_at": "document_idle" }
+  ],
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'" }
+}

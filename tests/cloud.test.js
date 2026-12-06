@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { handleRequest } from '../hosting/sharflower-api/worker/index.js';
+
+class D1 {
+  constructor(db) { this.db = db; }
+  withSession() { return this; }
+  prepare(sql) {
+    const db = this.db;
+    return { bind(...args) { const s = db.prepare(sql); return {
+      async first() { return s.get(...args) || null; },
+      async all() { return { results: s.all(...args) }; },
+      async run() { const r = s.run(...args); return { meta: { changes: r.changes } }; }
+    }; } };
+  }
+  async batch(statements) {
+    this.db.exec('BEGIN');
+    try { const results = []; for (const s of statements) results.push(await s.run()); this.db.exec('COMMIT'); return results; }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+}
+test('cloud D1 persists room-wide recommendations, profiles, playback and expiring presence', async t => {
+  const sqlite = new DatabaseSync(':memory:'); sqlite.exec('PRAGMA foreign_keys = ON');
+  sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0000_sharflower.sql', import.meta.url), 'utf8'));
+  t.after(() => sqlite.close()); const env = { DB: new D1(sqlite) }; let now = 1800000000000;
+  async function call(path, method = 'GET', body, token, status = 200, headers = {}) {
+    const response = await handleRequest(new Request(`https://sharflower.test${path}`, { method, headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }), env, { now });
+    const data = await response.json(); assert.equal(response.status, status, JSON.stringify(data)); return data;
+  }
+  assert.equal((await call('/health')).transport, 'polling');
+  await call('/v1/state', 'GET', undefined, undefined, 401);
+  await call('/v1/session', 'POST', {}, undefined, 403, { Origin: 'https://evil.example' });
+  const a = await call('/v1/session', 'POST', { displayName: '가' }, undefined, 201);
+  assert.equal(a.state.self.sharePlayback, true, 'new accounts share playback even on the original database schema');
+  const b = await call('/v1/session', 'POST', { displayName: '나' }, undefined, 201);
+  const c = await call('/v1/session', 'POST', { displayName: '다' }, undefined, 201);
+  const requestId = crypto.randomUUID();
+  const room = await call('/v1/rooms', 'POST', { name: '공용 방', password: 'yellowflower', requestId }, a.token, 201);
+  assert.equal((await call('/v1/rooms', 'POST', { name: '공용 방', requestId }, a.token)).room.id, room.room.id);
+  const item = { type: 'track', title: '함께 듣기', sourceUrl: 'https://music.youtube.com/watch?v=abcdefghijk' };
+  const recommendationId = crypto.randomUUID();
+  const recommendation = await call('/v1/recommendations', 'POST', { item, requestId: recommendationId }, a.token, 201);
+  assert.equal((await call('/v1/recommendations', 'POST', { item, requestId: recommendationId }, a.token)).id, recommendation.id);
+  await call('/v1/rooms/join', 'POST', { code: room.room.code, password: 'bad' }, b.token, 403);
+  const joined = await call('/v1/rooms/join', 'POST', { code: room.room.code, password: 'yellowflower' }, b.token);
+  assert.equal(joined.members.find(u => u.id === a.state.self.id).recommendation.id, recommendation.id);
+  await call(`/v1/profiles/${a.state.self.id}`, 'GET', undefined, c.token, 403);
+  await call('/v1/rooms/current', 'PATCH', { password: '' }, b.token, 403);
+  await call('/v1/me', 'PATCH', { displayName: '수정', avatarUrl: 'data:image/webp;base64,YQ==', sharePlayback: true }, a.token);
+  await call('/v1/playback', 'POST', { state: 'playing', track: item }, a.token);
+  await call('/v1/playback', 'POST', { state: 'paused', track: { ...item, title: '아직 재생하지 않은 곡' } }, a.token);
+  let state = await call('/v1/state', 'GET', undefined, b.token);
+  assert.equal(state.members.find(u => u.id === a.state.self.id).playback.track.title, item.title); assert.equal(state.members.find(u => u.id === a.state.self.id).playback.state, 'paused');
+  await call('/v1/playback', 'POST', { state: 'paused', updateTitle: true, track: { ...item, title: '共有する日本語の曲名' } }, a.token);
+  state = await call('/v1/state', 'GET', undefined, b.token);
+  assert.equal(state.members.find(u => u.id === a.state.self.id).playback.track.title, '共有する日本語の曲名');
+  assert.equal(state.members.find(u => u.id === a.state.self.id).playback.state, 'paused');
+  await call('/v1/playback', 'POST', { state: 'paused', updateTitle: true, track: { ...item, title: 'Unplayed song', sourceUrl: 'https://music.youtube.com/watch?v=lmnopqrstuv' } }, a.token);
+  state = await call('/v1/state', 'GET', undefined, b.token);
+  assert.equal(state.members.find(u => u.id === a.state.self.id).playback.track.title, '共有する日本語の曲名');
+  const profile = await call(`/v1/profiles/${a.state.self.id}`, 'GET', undefined, b.token);
+  assert.equal(profile.user.displayName, '수정'); assert.equal(profile.history.length, 1); assert.ok(profile.user.avatarUrl.startsWith('data:'));
+  now += 66_000;
+  state = await call('/v1/state', 'GET', undefined, b.token);
+  assert.equal(state.members.find(u => u.id === a.state.self.id).online, false);
+  await call('/v1/presence', 'POST', { online: true }, a.token);
+  assert.equal((await call('/v1/state', 'GET', undefined, b.token)).members.find(u => u.id === a.state.self.id).online, true);
+  await call('/v1/me', 'PATCH', { sharePlayback: false }, a.token);
+  assert.equal((await call('/v1/state', 'GET', undefined, b.token)).members.find(u => u.id === a.state.self.id).playback, null);
+  await call(`/v1/recommendations/${recommendation.id}`, 'DELETE', undefined, b.token);
+  assert.ok((await call('/v1/state', 'GET', undefined, b.token)).members.find(u => u.id === a.state.self.id).recommendation);
+  await call(`/v1/recommendations/${recommendation.id}`, 'DELETE', undefined, a.token);
+  assert.equal((await call('/v1/state', 'GET', undefined, b.token)).members.find(u => u.id === a.state.self.id).recommendation, null);
+  assert.equal((await call(`/v1/profiles/${a.state.self.id}`, 'GET', undefined, a.token)).history.length, 1);
+  await call('/v1/me', 'DELETE', undefined, a.token);
+  assert.equal((await call('/v1/state', 'GET', undefined, b.token)).room, null);
+  await call('/v1/state', 'GET', undefined, a.token, 401);
+});

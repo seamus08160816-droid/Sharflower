@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { chromium } from '@playwright/test';
+import { createApp } from '../server/app.js';
+import { DEFAULT_SETTINGS } from '../extension/shared.js';
+import { findChrome } from '../scripts/chrome.js';
+
+test('browser: reference layout, recommendation hit target, own controls, offline filtering, and settings', { timeout: 60_000 }, async t => {
+  const executablePath = await findChrome();
+  if (!executablePath) { t.skip('Set SHARFLOWER_CHROME to a Chrome/Chromium executable to run browser checks.'); return; }
+  const app = createApp(); await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  let browser;
+  t.after(async () => { await browser?.close(); await app.close(); });
+  browser = await chromium.launch({ executablePath, headless: true });
+  await mkdir('artifacts', { recursive: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
+  page.setDefaultTimeout(10_000);
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.goto(base + '/preview');
+  const root = page.locator('#sharflower-root');
+  const friend = root.locator('[data-user-id="minjun"]');
+  const own = root.locator('[data-user-id="me"]');
+  await friend.waitFor(); await page.waitForTimeout(450);
+  const cover = await friend.locator('.main-cover').boundingBox();
+  const bubble = await friend.locator('.bubble').boundingBox();
+  const avatar = await friend.locator('.avatar').boundingBox();
+  assert.ok(cover.x < bubble.x && bubble.x < avatar.x, 'cover → song → profile follows the drawing');
+  const rec = friend.locator('.recommended'); const recBox = await rec.boundingBox();
+  assert.ok(recBox.x < cover.x && recBox.y < cover.y, 'recommended cover sits diagonally behind the current cover');
+  assert.ok(Number(await rec.evaluate(e => getComputedStyle(e).opacity)) < .5);
+  await rec.click({ position: { x: 8, y: 15 } });
+  assert.match(await page.locator('#activity').textContent(), /Afterglow/);
+  assert.equal(await friend.locator('.main-cover').getAttribute('href'), 'https://music.youtube.com/watch?v=demo0000001');
+  await own.getByRole('button', { name: '일시정지', exact: true }).click();
+  assert.equal(await own.getByRole('button', { name: '재생', exact: true }).count(), 1);
+  await own.getByRole('button', { name: '다음 곡', exact: true }).click();
+  assert.equal(await own.locator('.bubble').textContent(), 'Sunday, Slowly');
+  assert.equal(await friend.locator('.controls').isVisible(), false);
+  await friend.locator('.bubble').click();
+  const songMenu = root.getByRole('dialog', { name: '곡 선택' });
+  await songMenu.getByRole('button', { name: '유튜브 뮤직에서 열기', exact: true }).click();
+  assert.match(await page.locator('#activity').textContent(), /Soft Landing/);
+  await friend.locator('.main-cover').click();
+  await page.screenshot({ path: 'artifacts/song-menu.png', fullPage: true });
+  await songMenu.getByRole('button', { name: '내 다음 곡으로 추가', exact: true }).click();
+  assert.equal(await own.locator('.bubble').textContent(), 'Sunday, Slowly', 'queueing leaves the current song playing');
+  assert.match(await page.locator('#activity').textContent(), /내 다음 곡으로 추가/);
+  assert.equal(await songMenu.count(), 0);
+  await own.getByRole('button', { name: '다음 곡', exact: true }).click();
+  assert.equal(await own.locator('.bubble').textContent(), 'Soft Landing');
+  await friend.locator('.bubble').focus(); await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  assert.equal(await songMenu.count(), 0);
+  assert.equal(await friend.locator('.bubble').evaluate(e => e === e.getRootNode().activeElement), true);
+  await page.evaluate(() => { sharflowerPreview.state.controls.connected = false; sharflowerPreview.overlay.setState(sharflowerPreview.state); });
+  await friend.locator('.bubble').click();
+  assert.equal(await songMenu.getByRole('button', { name: '내 다음 곡으로 추가' }).isDisabled(), true);
+  assert.equal(await songMenu.getByRole('button', { name: '유튜브 뮤직에서 열기' }).isEnabled(), true);
+  await songMenu.getByRole('button', { name: '곡 메뉴 닫기' }).click();
+  await page.evaluate(() => { sharflowerPreview.state.controls.connected = true; sharflowerPreview.overlay.setState(sharflowerPreview.state); });
+  await page.getByRole('switch', { name: '서연 오프라인으로 전환' }).check();
+  assert.equal(await root.locator('[data-user-id="seoyeon"]').count(), 1);
+  await page.getByRole('switch', { name: '오프라인 사용자 숨기기' }).check();
+  assert.equal(await root.locator('[data-user-id="seoyeon"]').count(), 0);
+  assert.equal(await own.count(), 1);
+  await page.getByRole('switch', { name: '서연 오프라인으로 전환' }).uncheck();
+  assert.equal(await root.locator('[data-user-id="seoyeon"]').count(), 1, 'online paused users stay visible');
+  await page.getByRole('switch', { name: '오프라인 사용자 숨기기' }).uncheck();
+  await page.evaluate(() => { document.querySelector('#activity').hidden = true; });
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: 'artifacts/preview-desktop.png', fullPage: true });
+  await page.getByRole('button', { name: '민준의 추천 해제' }).click();
+  assert.equal(await friend.locator('.recommended').isVisible(), false);
+  assert.equal(await friend.locator('.main-cover').isVisible(), true);
+  await page.getByRole('button', { name: '민준의 추천 바꾸기' }).click();
+  await friend.locator('.recommended').focus();
+  await page.waitForTimeout(450);
+  await page.evaluate(() => sharflowerPreview.overlay.setState(sharflowerPreview.state));
+  assert.equal(await friend.locator('.recommended').evaluate(e => e === e.getRootNode().activeElement), true, 'state updates preserve keyboard focus');
+  await page.getByRole('switch', { name: '다크 배경' }).check();
+  await page.waitForTimeout(500); await page.screenshot({ path: 'artifacts/preview-dark.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(450);
+  const bounds = await root.boundingBox(); assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 391);
+  await page.screenshot({ path: 'artifacts/preview-compact.png', fullPage: true });
+  assert.deepEqual(errors, []);
+
+  // Exercise the actual settings UI and HTTP service; only Chrome's transport/permission APIs are stubbed.
+  const userResponse = await fetch(base + '/v1/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: '지우' }) });
+  const user = await userResponse.json(); let settings = { ...DEFAULT_SETTINGS, serverUrl: base };
+  let failProfileHistory = true;
+  let profileReads = 0;
+  const ui = await browser.newPage({ viewport: { width: 1200, height: 960 } });
+  ui.setDefaultTimeout(10_000);
+  await ui.exposeFunction('testChromeRequest', async message => {
+    try {
+      if (message.type === 'GET_APP') {
+        const res = await fetch(base + '/v1/state', { headers: { Authorization: `Bearer ${user.token}` } });
+        return { ok: true, data: { ...await res.json(), connected: true, settings } };
+      }
+      if (message.type === 'API') {
+        if (message.path.startsWith('/v1/profiles/')) {
+          profileReads++;
+          if (failProfileHistory) return { ok: false, error: '잠시 후 다시 시도해 주세요.' };
+        }
+        const response = await fetch(base + message.path, { method: message.method || 'GET', headers: { Authorization: `Bearer ${user.token}`, 'Content-Type': 'application/json' }, ...(message.body !== undefined ? { body: JSON.stringify(message.body) } : {}) });
+        const data = await response.json(); return { ok: response.ok, data, error: data.error };
+      }
+      if (message.type === 'UPDATE_SETTINGS') { settings = { ...settings, ...message.patch }; return { ok: true }; }
+      return { ok: true };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  await ui.addInitScript(() => {
+    globalThis.chrome = { runtime: { sendMessage: message => globalThis.testChromeRequest(message), onMessage: { addListener() {} } },
+      permissions: { request: async () => true }, tabs: { create: async () => {} } };
+  });
+  await ui.route('**/extension/*', async route => {
+    const name = new URL(route.request().url()).pathname.split('/').pop();
+    if (['settings.html', 'settings.css', 'settings.js', 'shared.js', 'popup.html'].includes(name)) return route.fulfill({ path: resolve('extension', name) });
+    return route.abort();
+  });
+  await ui.goto(base + '/extension/settings.html');
+  await ui.getByLabel('방 이름', { exact: true }).fill('오후의 작업실');
+  await ui.getByRole('checkbox', { name: '비밀번호 사용' }).check();
+  assert.equal(await ui.getByLabel('방 이름', { exact: true }).inputValue(), '오후의 작업실');
+  await ui.getByLabel('방 비밀번호', { exact: true }).fill('our-password');
+  await ui.getByRole('button', { name: '방 만들기', exact: true }).click();
+  await ui.locator('.room-code').waitFor();
+  assert.match(await ui.locator('.pill').textContent(), /비밀번호 있음/);
+  await ui.screenshot({ path: 'artifacts/settings-room.png', fullPage: true });
+  await ui.locator('.nav').getByRole('button', { name: '곡 추천' }).click();
+  await ui.getByLabel('유튜브 뮤직 링크').fill('https://music.youtube.com/watch?v=abcdefghijk');
+  await ui.getByLabel('곡·앨범 이름').fill('모두에게 추천하는 곡');
+  await ui.getByRole('button', { name: '방 전체에 추천하기', exact: true }).click();
+  await ui.getByText('지금 내가 추천하는 음악', { exact: true }).waitFor();
+  assert.equal(await ui.getByText('친구 선택', { exact: true }).count(), 0);
+  await ui.locator('.nav').getByRole('button', { name: '설정', exact: true }).click();
+  await ui.getByRole('checkbox', { name: '오프라인 사용자 숨기기' }).check();
+  assert.equal(settings.hideOfflineUsers, true);
+  await ui.screenshot({ path: 'artifacts/settings-display.png', fullPage: true });
+  await ui.locator('.nav').getByRole('button', { name: '프로필', exact: true }).click();
+  await ui.getByRole('button', { name: '추천 이력 다시 불러오기', exact: true }).waitFor();
+  assert.equal(await ui.getByLabel('이름', { exact: true }).inputValue(), '지우');
+  assert.equal(await ui.getByLabel('프로필 사진', { exact: true }).isVisible(), true);
+  await ui.getByLabel('이름', { exact: true }).fill('입력 중인 이름');
+  failProfileHistory = false;
+  await ui.getByRole('button', { name: '추천 이력 다시 불러오기', exact: true }).click();
+  await ui.locator('.history-row').waitFor();
+  assert.equal(await ui.getByLabel('이름', { exact: true }).inputValue(), '입력 중인 이름');
+  assert.equal(profileReads, 2, 'Retry loads history once without discarding profile edits');
+});

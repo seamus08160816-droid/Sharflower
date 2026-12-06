@@ -1,0 +1,333 @@
+import { DEFAULT_SETTINGS, SONG_TITLE_LANGUAGES, musicItem } from './shared.js';
+import { createSongTitles } from './song-titles.js';
+import { queueNextInPage } from './queue-next.js';
+
+let settings = { ...DEFAULT_SETTINGS };
+let token = null;
+let credentials = {};
+let snapshot = { self: null, room: null, members: [] };
+let connected = false;
+let socket;
+let heartbeat;
+let reconnectTimer;
+let publishTimer;
+let publishChain = Promise.resolve();
+let registrationChain = Promise.resolve();
+let lastOwnTrack = null;
+const sources = new Map();
+let representativeId;
+let retryDelay = 1000;
+let polling;
+let queueBusy = false;
+const songTitles = createSongTitles({ onChange: language => {
+  if (settings.songTitleLanguage === language) { schedulePublish(); broadcast().catch(() => {}); }
+} });
+
+function musicTab(url) {
+  try { return new URL(url).origin === 'https://music.youtube.com'; }
+  catch { return false; }
+}
+
+function serverAddress(value) {
+  const url = new URL(value);
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+      !(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) {
+    throw new Error('서버는 HTTPS 주소 또는 로컬 개발 서버를 사용해 주세요.');
+  }
+  return url.origin;
+}
+async function api(path, { method = 'GET', body } = {}) {
+  const response = await fetch(`${settings.serverUrl}${path}`, { method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(10_000) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '서버에 연결할 수 없습니다.');
+  return result;
+}
+function chooseSource() {
+  const now = Date.now();
+  for (const [id, value] of sources) if (value.reportedAt < now - 65_000) sources.delete(id);
+  const playing = [...sources].filter(([, source]) => source.state === 'playing').sort((a, b) => b[1].startedAt - a[1].startedAt);
+  if (playing.length) representativeId = playing[0][0];
+  else if (!sources.has(representativeId)) representativeId = [...sources].sort((a, b) => b[1].reportedAt - a[1].reportedAt)[0]?.[0];
+  return sources.get(representativeId);
+}
+function overlayState() {
+  const source = chooseSource();
+  const self = snapshot.self ? { ...snapshot.self, online: true,
+    playback: { track: songTitles.get(lastOwnTrack, settings.songTitleLanguage), state: source?.state === 'playing' ? 'playing' : 'paused' } } : null;
+  return { ...snapshot, self, connected, settings,
+    controls: { connected: Boolean(source), play: Boolean(source?.capabilities?.play),
+      previous: Boolean(source?.capabilities?.previous), next: Boolean(source?.capabilities?.next) } };
+}
+async function activeTabIds() {
+  return new Set((await chrome.tabs.query({ active: true })).map(tab => tab.id));
+}
+function isVisible(tab, activeIds) {
+  if (!tab?.url || !activeIds.has(tab.id)) return false;
+  try { return /^https?:$/.test(new URL(tab.url).protocol) && !settings.hiddenSites.includes(new URL(tab.url).hostname); }
+  catch { return false; }
+}
+async function broadcast() {
+  const active = await activeTabIds(); const data = overlayState();
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(tabs.map(tab => chrome.tabs.sendMessage(tab.id, {
+    type: 'OVERLAY_STATE', data: { ...data, active: isVisible(tab, active) }
+  }, { frameId: 0 })));
+  chrome.runtime.sendMessage({ type: 'APP_STATE_CHANGED' }).catch(() => {});
+}
+async function acceptSnapshot(value) {
+  if (!value?.self) return;
+  snapshot = value;
+  settings.sharePlayback = value.self.sharePlayback;
+  settings.shareLastActive = value.self.shareLastActive;
+  await chrome.storage.local.set({ snapshot, settings });
+  await broadcast();
+}
+function connect() {
+  if (!token || polling || socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) return;
+  clearTimeout(reconnectTimer);
+  if (snapshot.transport === 'polling') {
+    const session = { timer: null, presenceAt: 0 }; polling = session;
+    const tick = async () => {
+      let delay = Math.max(3000, Number(snapshot.pollIntervalMs) || 3000);
+      try {
+        if (Date.now() - session.presenceAt >= 20_000) {
+          await api('/v1/presence', { method: 'POST', body: { online: true } });
+          session.presenceAt = Date.now();
+        }
+        if (polling !== session) return;
+        const next = await api('/v1/state');
+        if (polling !== session) return;
+        connected = true; retryDelay = 1000;
+        await acceptSnapshot(next);
+      } catch {
+        if (polling !== session) return;
+        connected = false; await broadcast();
+        delay = retryDelay; retryDelay = Math.min(30_000, retryDelay * 2);
+      }
+      if (polling === session) session.timer = setTimeout(tick, delay);
+    };
+    tick().catch(() => {}); return;
+  }
+  const address = new URL('/realtime', settings.serverUrl); address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:';
+  const current = new WebSocket(address.href); socket = current;
+  current.onopen = () => { if (socket === current) current.send(JSON.stringify({ type: 'auth', token })); };
+  current.onmessage = event => {
+    if (socket !== current) return;
+    try {
+      const message = JSON.parse(event.data);
+      if (message.type === 'snapshot') {
+        connected = true; retryDelay = 1000;
+        acceptSnapshot(message.data).catch(() => {});
+        if (!heartbeat) heartbeat = setInterval(() => {
+          if (current.readyState === WebSocket.OPEN) current.send(JSON.stringify({ type: 'ping' }));
+        }, 20_000);
+      }
+    } catch { /* Ignore malformed state rather than rendering untrusted markup. */ }
+  };
+  current.onerror = () => {};
+  current.onclose = event => {
+    if (socket !== current) return;
+    clearInterval(heartbeat); heartbeat = null; socket = null; connected = false; broadcast().catch(() => {});
+    if (event.code === 4001) return;
+    reconnectTimer = setTimeout(connect, retryDelay + Math.random() * 400);
+    retryDelay = Math.min(30_000, retryDelay * 2);
+  };
+}
+function disconnect() {
+  if (polling) { clearTimeout(polling.timer); polling = null; }
+  clearInterval(heartbeat); heartbeat = null; clearTimeout(reconnectTimer);
+  const old = socket; socket = null; old?.close(); connected = false;
+}
+function schedulePublish() {
+  clearTimeout(publishTimer);
+  publishTimer = setTimeout(() => {
+    publishChain = publishChain.catch(() => {}).then(async () => {
+      if (!token || !settings.sharePlayback) return;
+      const source = chooseSource();
+      const track = source?.state === 'playing' ? source.track : lastOwnTrack;
+      await api('/v1/playback', { method: 'POST', body: { state: source?.state || 'stopped', track: songTitles.get(track, settings.songTitleLanguage), updateTitle: true } });
+    }).catch(() => {});
+  }, 150);
+}
+async function registerOverlayNow() {
+  const granted = await chrome.permissions.getAll();
+  const patterns = (granted.origins || []).filter(origin => origin === 'http://*/*' || origin === 'https://*/*');
+  const registered = await chrome.scripting.getRegisteredContentScripts();
+  if (registered.some(script => script.id === 'sharflower-overlay')) await chrome.scripting.unregisterContentScripts({ ids: ['sharflower-overlay'] });
+  if (patterns.length) await chrome.scripting.registerContentScripts([{ id: 'sharflower-overlay', matches: patterns,
+    excludeMatches: ['https://music.youtube.com/*'], js: ['overlay.js'], runAt: 'document_idle', allFrames: false }]);
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(tabs.filter(tab => /^https?:\/\//.test(tab.url || '')).map(tab => chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['overlay.js'] })));
+}
+function registerOverlay() {
+  registrationChain = registrationChain.catch(() => {}).then(registerOverlayNow);
+  return registrationChain;
+}
+async function restoreMusicSources(inject = false) {
+  const tabs = await chrome.tabs.query({ url: 'https://music.youtube.com/*' });
+  await Promise.allSettled(tabs.filter(tab => musicTab(tab.url)).map(async tab => {
+    if (inject) {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: ['music-bridge.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['music-source.js', 'overlay.js'] });
+    }
+    await chrome.tabs.sendMessage(tab.id, { type: 'SOURCE_REFRESH' }, { frameId: 0 });
+  }));
+}
+const ready = (async () => {
+  await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  const saved = await chrome.storage.local.get(['settings', 'credentials', 'snapshot', 'lastOwnTrack']);
+  settings = { ...DEFAULT_SETTINGS, ...saved.settings }; credentials = saved.credentials || {};
+  if (!Object.hasOwn(SONG_TITLE_LANGUAGES, settings.songTitleLanguage)) settings.songTitleLanguage = DEFAULT_SETTINGS.songTitleLanguage;
+  token = credentials[settings.serverUrl] || null;
+  snapshot = saved.snapshot || snapshot; lastOwnTrack = saved.lastOwnTrack || null;
+  await chrome.alarms.create('sharflower-reconnect', { periodInMinutes: .5 });
+  connect();
+})();
+ready.then(() => restoreMusicSources()).catch(() => {});
+
+function trustedUI(sender) { return !sender.tab && sender.url?.startsWith(chrome.runtime.getURL('')) || sender.url?.startsWith(chrome.runtime.getURL('settings.html')); }
+async function handle(message, sender) {
+  await ready;
+  if (message.type === 'GET_OVERLAY') {
+    const active = await activeTabIds(); return { ...overlayState(), active: isVisible(sender.tab, active) };
+  }
+  if (message.type === 'SOURCE_REPORT') {
+    if (sender.frameId !== 0 || !musicTab(sender.url) || !sender.tab?.id) throw new Error('유효하지 않은 재생 소스입니다.');
+    const currentTab = await chrome.tabs.get(sender.tab.id).catch(() => null);
+    if (!musicTab(currentTab?.url)) return null;
+    const data = message.data; const previous = sources.get(sender.tab.id);
+    if (!data || !['playing', 'paused', 'stopped', 'unknown'].includes(data.state)) throw new Error('잘못된 재생 상태입니다.');
+    if (previous?.documentId === sender.documentId && previous.sequence >= data.sequence) return null;
+    let track = null;
+    if (data.track) track = musicItem(data.track);
+    if (data.state === 'playing' && !track) data.state = 'unknown';
+    const startedAt = data.state === 'playing' && (previous?.state !== 'playing' || previous?.track?.sourceUrl !== track?.sourceUrl) ? Date.now() : previous?.startedAt || 0;
+    sources.set(sender.tab.id, { state: data.state, track, sequence: data.sequence, documentId: sender.documentId,
+      reportedAt: Date.now(), startedAt, capabilities: { play: Boolean(data.capabilities?.play), previous: Boolean(data.capabilities?.previous), next: Boolean(data.capabilities?.next) } });
+    const source = chooseSource();
+    if (source?.state === 'playing' && source.track) {
+      lastOwnTrack = source.track; await chrome.storage.local.set({ lastOwnTrack });
+    }
+    schedulePublish(); await broadcast(); return null;
+  }
+  if (message.type === 'OPEN_MUSIC') {
+    const url = new URL(message.url);
+    const item = musicItem({ sourceUrl: url.href, title: '음악', type: url.pathname === '/watch' ? 'track' : 'album' });
+    await chrome.tabs.create({ url: item.sourceUrl }); return null;
+  }
+  if (message.type === 'QUEUE_NEXT') {
+    const item = musicItem({ type: 'track', title: '음악', sourceUrl: message.url });
+    const source = chooseSource();
+    if (!source?.track) throw new Error('유튜브 뮤직에서 음악을 먼저 재생해 주세요.');
+    if (queueBusy) throw new Error('이전 곡 추가를 처리하고 있어요.');
+    const tabId = representativeId;
+    queueBusy = true;
+    try {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!musicTab(tab?.url)) throw new Error('유튜브 뮤직 탭에 다시 연결해 주세요.');
+      const target = { tabId, ...(source.documentId ? { documentIds: [source.documentId] } : { frameIds: [0] }) };
+      const results = await chrome.scripting.executeScript({ target, world: 'MAIN', func: queueNextInPage,
+        args: [new URL(item.sourceUrl).searchParams.get('v'), new URL(source.track.sourceUrl).searchParams.get('v')] });
+      const result = results?.[0]?.result;
+      if (!result?.ok) throw new Error(result?.error || '다음 곡으로 추가하지 못했어요. 유튜브 뮤직 탭을 확인해 주세요.');
+      return null;
+    } finally { queueBusy = false; }
+  }
+  if (message.type === 'OPEN_SETTINGS') {
+    const url = new URL(chrome.runtime.getURL('settings.html'));
+    if (message.profile) url.searchParams.set('profile', String(message.profile));
+    if (message.tab) url.hash = String(message.tab);
+    await chrome.tabs.create({ url: url.href }); return null;
+  }
+  if (message.type === 'CONTROL') {
+    const source = chooseSource();
+    if (!source || !['previous', 'play', 'pause', 'next'].includes(message.action)) throw new Error('유튜브 뮤직을 열고 연결해 주세요.');
+    const capability = ['play', 'pause'].includes(message.action) ? 'play' : message.action;
+    if (!source.capabilities[capability]) throw new Error('현재 사용할 수 없는 기능입니다.');
+    let timeout;
+    let response;
+    try {
+      response = await Promise.race([
+        chrome.tabs.sendMessage(representativeId, { type: 'SOURCE_CONTROL', action: message.action, commandId: crypto.randomUUID(), expectedUrl: source.track?.sourceUrl },
+          source.documentId ? { documentId: source.documentId } : { frameId: 0 }),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('재생 상태를 확인할 수 없습니다. 원본 탭을 확인해 주세요.')), 3000); })
+      ]);
+    } finally { clearTimeout(timeout); }
+    if (!response?.ok) throw new Error(response?.error || '재생 제어에 실패했습니다.');
+    return null;
+  }
+  if (!trustedUI(sender)) throw new Error('설정창에서 실행해 주세요.');
+  if (message.type === 'GET_APP') return { ...overlayState(), source: songTitles.get(chooseSource()?.track || null, settings.songTitleLanguage) };
+  if (message.type === 'CONNECT') {
+    const url = serverAddress(message.serverUrl);
+    const previous = { settings: { ...settings }, token, snapshot };
+    disconnect(); settings.serverUrl = url; token = credentials[url] || null;
+    try {
+      if (token) await acceptSnapshot(await api('/v1/state'));
+      else {
+        const result = await api('/v1/session', { method: 'POST', body: { displayName: message.displayName || '나' } });
+        token = result.token; credentials[url] = token;
+        // Apply the local preference to a new account, including on older servers with sharing off by default.
+        const initialState = result.state.self.sharePlayback === settings.sharePlayback ? result.state :
+          await api('/v1/me', { method: 'PATCH', body: { sharePlayback: settings.sharePlayback } });
+        await acceptSnapshot(initialState);
+      }
+      await chrome.storage.local.set({ credentials, settings }); connect(); schedulePublish(); return overlayState();
+    } catch (error) {
+      settings = previous.settings; token = previous.token; snapshot = previous.snapshot;
+      await chrome.storage.local.set({ settings, snapshot }); connect(); throw error;
+    }
+  }
+  if (message.type === 'UPDATE_SETTINGS') {
+    const patch = {};
+    for (const key of ['overlayEnabled', 'hideOfflineUsers', 'sharePlayback', 'shareLastActive']) if (typeof message.patch?.[key] === 'boolean') patch[key] = message.patch[key];
+    if (['auto', 'light', 'dark'].includes(message.patch?.theme)) patch.theme = message.patch.theme;
+    if (Object.hasOwn(SONG_TITLE_LANGUAGES, message.patch?.songTitleLanguage)) patch.songTitleLanguage = message.patch.songTitleLanguage;
+    if (Array.isArray(message.patch?.hiddenSites)) patch.hiddenSites = message.patch.hiddenSites.filter(site => /^[a-z0-9.-]+$/i.test(site)).slice(0, 100);
+    if ('sharePlayback' in patch || 'shareLastActive' in patch) {
+      if (!token) throw new Error('먼저 서버에 연결해 주세요.');
+      await acceptSnapshot(await api('/v1/me', { method: 'PATCH', body: patch }));
+    }
+    settings = { ...settings, ...patch }; await chrome.storage.local.set({ settings });
+    await broadcast(); schedulePublish(); return overlayState();
+  }
+  if (message.type === 'REFRESH_PERMISSION') { await registerOverlay(); await broadcast(); return null; }
+  if (message.type === 'API') {
+    if (!/^\/v1\/(rooms(?:\/join|\/leave|\/current)?|recommendations(?:\/[\w-]+)?|profiles\/[\w-]+|me)$/.test(message.path)) throw new Error('허용되지 않은 요청입니다.');
+    const result = await api(message.path, { method: message.method || 'GET', body: message.body });
+    // Reading a profile must not announce a state change and trigger another read.
+    if (!message.method || message.method === 'GET') return result;
+    if (message.path === '/v1/me' && message.method === 'DELETE') {
+      disconnect(); delete credentials[settings.serverUrl]; token = null; snapshot = { self: null, room: null, members: [] };
+      await chrome.storage.local.set({ credentials, snapshot });
+      await broadcast();
+    } else if (result?.self) await acceptSnapshot(result);
+    else if (/^\/v1\/recommendations(?:\/[\w-]+)?$/.test(message.path) && ['POST', 'DELETE'].includes(message.method)) {
+      // A successful write must update our own UI even while WebSocket reconnects.
+      await acceptSnapshot(await api('/v1/state'));
+    } else await broadcast();
+    return result;
+  }
+  throw new Error('지원하지 않는 요청입니다.');
+}
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message.type === 'APP_STATE_CHANGED' || message.type === 'OVERLAY_STATE') return;
+  handle(message, sender).then(data => respond({ ok: true, data })).catch(error => respond({ ok: false, error: error.message }));
+  return true;
+});
+chrome.tabs.onActivated.addListener(() => { ready.then(broadcast).catch(() => {}); });
+chrome.windows.onFocusChanged.addListener(() => { ready.then(broadcast).catch(() => {}); });
+chrome.tabs.onRemoved.addListener(id => { sources.delete(id); chooseSource(); schedulePublish(); ready.then(broadcast).catch(() => {}); });
+chrome.tabs.onUpdated.addListener((id, change) => {
+  if (change.url && !musicTab(change.url) && sources.has(id)) {
+    sources.delete(id); chooseSource(); schedulePublish(); ready.then(broadcast).catch(() => {});
+  } else if (change.status === 'complete') ready.then(broadcast).catch(() => {});
+});
+chrome.permissions.onAdded.addListener(() => { ready.then(registerOverlay).then(broadcast).catch(() => {}); });
+chrome.permissions.onRemoved.addListener(() => { ready.then(registerOverlay).then(broadcast).catch(() => {}); });
+chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'sharflower-reconnect') ready.then(() => { connect(); broadcast().catch(() => {}); schedulePublish(); }); });
+const attachOpenTabs = () => ready.then(() => restoreMusicSources(true)).then(registerOverlay).then(broadcast).catch(() => {});
+chrome.runtime.onStartup.addListener(attachOpenTabs);
+chrome.runtime.onInstalled.addListener(attachOpenTabs);

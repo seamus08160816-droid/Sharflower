@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sharflower · 화면 미리보기</title><link rel="stylesheet" href="/preview.css"></head>
+<body>
+  <header><a class="brand" href="/preview"><span>✳</span> sharflower</a><span class="preview-label">화면 미리보기</span></header>
+  <main>
+    <h1>오버레이 미리보기</h1>
+    <p class="intro">친구의 재생 음악과 추천곡을 브라우저 우하단에서 확인하는 화면입니다.</p>
+    <div class="preview-controls">
+      <div class="control-heading"><span class="live-dot"></span>오후의 작업실 <span class="member-count">참여자 3명</span></div>
+      <label><span>오프라인 사용자 숨기기</span><input id="hide-offline" type="checkbox" role="switch"></label>
+      <label><span>서연 오프라인으로 전환</span><input id="friend-offline" type="checkbox" role="switch"></label>
+      <label><span>다크 배경</span><input id="dark-background" type="checkbox" role="switch"></label>
+      <div class="preview-buttons"><button id="change-recommendation" type="button">민준의 추천 바꾸기</button><button id="clear-recommendation" type="button">민준의 추천 해제</button></div>
+      <p>우하단의 곡·커버·프로필과 재생 버튼을 눌러 보세요.</p>
+    </div>
+    <div class="footnote"><p>이 페이지는 샘플 데이터로 동작하는 미리보기입니다.<br>실제 방 공유와 음악 제어는 Chrome 확장 프로그램에서 연결됩니다.</p></div>
+  </main>
+  <aside id="activity" role="status" hidden></aside>
+  <div class="corner-caption">추천 커버는 현재 곡 커버 뒤에 표시됩니다.</div>
+  <script src="/overlay.js"></script><script src="/preview.js"></script>
+</body></html>

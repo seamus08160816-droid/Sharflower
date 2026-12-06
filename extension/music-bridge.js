@@ -1,0 +1,14 @@
+(() => {
+  if (window.__sharflowerMetadataBridge) return;
+  window.__sharflowerMetadataBridge = true;
+  let last = '';
+  setInterval(() => {
+    try {
+      const player = document.querySelector('#movie_player');
+      const data = player?.getVideoData?.();
+      const metadata = data && { id: data.video_id, title: data.title, artist: data.author };
+      const encoded = JSON.stringify(metadata || null);
+      if (encoded !== last) { last = encoded; document.dispatchEvent(new CustomEvent('sharflower:metadata', { detail: encoded })); }
+    } catch { /* DOM fallback remains available if YouTube changes its player. */ }
+  }, 1000);
+})();
