@@ -7,6 +7,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { musicItem, safeImage } from '../extension/shared.js';
 import { readFileSync } from 'node:fs';
 import { reactionRoute } from './reactions.js';
+import { activeRoomExpression, joinedRoomsSql, roomSummary, roomRoute } from './rooms.js';
 import packageInfo from '../package.json' with { type: 'json' };
 
 const scrypt = promisify(scryptCallback);
@@ -60,6 +61,11 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     CREATE TABLE IF NOT EXISTS requests (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL, result_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(user_id, key));
     CREATE INDEX IF NOT EXISTS recommendations_room ON recommendations(room_id, sender_id, active, created_at);`);
   db.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0001_reactions.sql', import.meta.url), 'utf8').replaceAll('CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS ').replaceAll('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS '));
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'room_revision'").get()) {
+    db.exec('BEGIN IMMEDIATE');
+    try { db.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0002_multiple_rooms.sql', import.meta.url), 'utf8')); db.exec('COMMIT'); }
+    catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
   const one = (sql, ...params) => db.prepare(sql).get(...params);
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const run = (sql, ...params) => db.prepare(sql).run(...params);
@@ -89,7 +95,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     if (!session) fail(401, '연결 정보가 만료되었습니다. 다시 연결해 주세요.');
     return session;
   }
-  const currentRoom = userId => one('SELECT rooms.* FROM rooms JOIN members ON members.room_id = rooms.id WHERE members.user_id = ?', userId);
+  const currentRoom = userId => one(`SELECT r.* FROM rooms r JOIN users u ON u.id = ? WHERE r.id = ${activeRoomExpression('u.id')}`, userId);
   const memberIds = roomId => all('SELECT user_id FROM members WHERE room_id = ?', roomId).map(row => row.user_id);
   const online = userId => [...(sockets.get(userId) || [])].some(ws => ws.readyState === WebSocket.OPEN && ws.seenAt > clock() - 65_000);
   const recommendation = row => row ? { id: row.id, roomId: row.room_id, senderId: row.sender_id, item: JSON.parse(row.item), createdAt: row.created_at } : null;
@@ -111,7 +117,8 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     const user = one('SELECT * FROM users WHERE id = ?', userId);
     if (!user) return null;
     const room = currentRoom(userId);
-    return { self: member(user, room?.id, true),
+    const rooms = all(joinedRoomsSql, userId).map(roomSummary);
+    return { rooms, roomRevision: user.room_revision, self: member(user, room?.id, true),
       room: room ? { reactionCursor: one('SELECT COALESCE(MAX(seq), 0) AS cursor FROM reactions WHERE room_id = ?', room.id).cursor, id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
       members: room ? all('SELECT users.* FROM users JOIN members ON members.user_id = users.id WHERE members.room_id = ? ORDER BY members.joined_at', room.id).map(u => member(u, room.id)) : [],
       serverTime: clock() };
@@ -121,15 +128,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     for (const ws of sockets.get(userId) || []) if (ws.readyState === WebSocket.OPEN) ws.send(data);
   }
   function broadcast(ids) { for (const id of new Set(ids)) sendState(id); }
-  const notify = userId => { const room = currentRoom(userId); broadcast(room ? memberIds(room.id) : [userId]); };
-  function leave(userId) {
-    const room = currentRoom(userId);
-    if (!room) return [userId];
-    const ids = memberIds(room.id);
-    if (room.owner_id === userId) run('DELETE FROM rooms WHERE id = ?', room.id);
-    else run('DELETE FROM members WHERE user_id = ?', userId);
-    return ids;
-  }
+  const notify = userId => broadcast([userId, ...all('SELECT DISTINCT peers.user_id FROM members own JOIN members peers ON peers.room_id = own.room_id WHERE own.user_id = ?', userId).map(row => row.user_id)]);
   function requestKey(userId, body, prefix) {
     if (typeof body.requestId !== 'string' || !/^[\w-]{8,80}$/.test(body.requestId)) fail(400, '요청 식별자가 필요합니다.');
     const key = `${prefix}:${body.requestId}`;
@@ -194,51 +193,16 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
         notify(userId); return json(200, snapshot(userId));
       }
       if (req.method === 'DELETE' && path === '/v1/me') {
-        const ids = leave(userId);
+        const ids = all('SELECT DISTINCT peers.user_id FROM members own JOIN members peers ON peers.room_id = own.room_id WHERE own.user_id = ?', userId).map(row => row.user_id);
         run("UPDATE reactions SET sender_name = '탈퇴한 사용자' WHERE sender_id = ?", userId);
         run('DELETE FROM users WHERE id = ?', userId);
         for (const ws of sockets.get(userId) || []) ws.close(4001, 'Account removed');
         broadcast(ids.filter(id => id !== userId)); return json(200, { ok: true });
       }
-      if (req.method === 'POST' && path === '/v1/rooms') {
-        const { key, previous } = requestKey(userId, body, 'room');
-        if (previous) return json(200, snapshot(userId));
-        if (!nameOf(body.name)) fail(400, '방 이름을 입력해 주세요.');
-        const secret = await passwordHash(body.password);
-        transaction(() => {
-          if (currentRoom(userId)) fail(409, '현재 방에서 먼저 나와 주세요.');
-          const id = randomUUID(); const code = randomBytes(6).toString('hex').toUpperCase();
-          run('INSERT INTO rooms VALUES (?, ?, ?, ?, ?, ?)', id, code, nameOf(body.name), userId, secret, clock());
-          run('INSERT INTO members VALUES (?, ?, ?)', id, userId, clock()); remember(userId, key, id);
-        });
-        notify(userId); return json(201, snapshot(userId));
-      }
-      if (req.method === 'POST' && path === '/v1/rooms/join') {
-        throttle(`join:${userId}`, 8);
-        const room = one('SELECT * FROM rooms WHERE code = ?', String(body.code || '').trim().toUpperCase());
-        if (!room || !await passwordMatches(body.password, room.password_hash)) fail(403, '방 코드 또는 비밀번호를 확인해 주세요.');
-        transaction(() => {
-          const current = currentRoom(userId);
-          if (current?.id === room.id) return;
-          if (current) fail(409, '현재 방에서 먼저 나와 주세요.');
-          if (!one('SELECT id FROM rooms WHERE id = ?', room.id)) fail(404, '종료된 방입니다.');
-          if (memberIds(room.id).length >= 50) fail(409, '방 정원은 50명입니다.');
-          run('INSERT INTO members VALUES (?, ?, ?)', room.id, userId, clock());
-        });
-        notify(userId); return json(200, snapshot(userId));
-      }
-      if (req.method === 'POST' && path === '/v1/rooms/leave') {
-        const ids = transaction(() => leave(userId)); broadcast(ids); return json(200, snapshot(userId));
-      }
-      if (req.method === 'PATCH' && path === '/v1/rooms/current') {
-        const room = currentRoom(userId);
-        if (!room || room.owner_id !== userId) fail(403, '방장만 변경할 수 있습니다.');
-        const secret = body.password === undefined ? room.password_hash : await passwordHash(body.password);
-        const fresh = currentRoom(userId);
-        if (!fresh || fresh.id !== room.id || fresh.owner_id !== userId) fail(409, '방 상태가 변경되었습니다.');
-        run('UPDATE rooms SET password_hash = ? WHERE id = ?', secret, room.id);
-        notify(userId); return json(200, snapshot(userId));
-      }
+      const roomResult = await roomRoute({ path, method: req.method, body, userId, one, all, run,
+        stmt: (sql, ...params) => ({ sql, params }), batch: statements => transaction(() => statements.map(s => run(s.sql, ...s.params))),
+        snapshot, now: clock(), newId: randomUUID, newCode: () => randomBytes(6).toString('hex').toUpperCase(), passwordHash, passwordMatches, throttle, emit: broadcast });
+      if (roomResult) return json(roomResult.status, roomResult.data);
       if (req.method === 'POST' && path === '/v1/playback') {
         const user = one('SELECT * FROM users WHERE id = ?', userId);
         if (!user.share_playback) { run('DELETE FROM playback WHERE user_id = ?', userId); return json(200, { ok: true }); }
@@ -264,6 +228,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
         if ('recipientIds' in body || 'recipientId' in body) fail(400, '추천은 방 전체에 공유됩니다.');
         const room = currentRoom(userId);
         if (!room) fail(409, '먼저 방을 만들거나 참여해 주세요.');
+        if (body.roomId !== undefined && body.roomId !== room.id) fail(409, '선택한 방이 변경되었습니다.');
         const item = validateMusic(body.item); const id = randomUUID();
         transaction(() => {
           run('UPDATE recommendations SET active = 0 WHERE room_id = ? AND sender_id = ?', room.id, userId);

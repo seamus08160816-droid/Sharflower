@@ -13,3 +13,5 @@ Cloudflare Workers ESM + D1 API. Sites가 `DB` 바인딩과 `drizzle/` 마이그
 D1 마이그레이션은 Sites 배포 과정에서 적용합니다. 배포는 Sites의 source helper로 빌드·커밋·전송·패키징한 후 저장된 버전을 배포합니다. 기기 토큰이나 로컬 `.data` 데이터베이스를 소스 또는 아카이브에 넣지 않습니다.
 
 곡 반응은 `worker/reactions.js`에서 처리합니다. 이 파일은 상위 `server/reactions.js`에서 검사·패키징 시 동기화되므로 원본을 수정합니다. `0001_reactions.sql`은 받은 반응을 보존하고 방 전체 효과에는 최신 15초만 전달합니다. `GET /v1/reactions/received`는 인증된 본인 이력만 반환합니다.
+
+`worker/rooms.js`는 상위 `server/rooms.js`에서 동기화합니다. `0002_multiple_rooms.sql`은 기존 참여를 보존해 최대 5개 방 참여와 서버 저장 방 선택을 지원합니다. `POST /v1/rooms/switch`는 참여한 방만 선택하며 `POST /v1/rooms/transfer`는 현재 방장과 같은 방 참여자를 검증해 권한을 넘깁니다. 기존 마이그레이션은 수정하지 않습니다.

@@ -124,5 +124,5 @@ test('tokens and untrusted URLs/origins cannot bypass sharing boundaries', async
   const rejected = await f.api('/v1/recommendations', owner.token, 'POST', { item: { ...song(), sourceUrl: 'javascript:alert(1)' }, requestId: 'recommend-invalid' });
   assert.equal(rejected.status, 400);
   assert.equal(f.app.db.prepare('SELECT count(*) AS n FROM recommendations').get().n, 0);
-  assert.equal((await f.api('/v1/rooms', owner.token, 'POST', { name: 'Other', requestId: 'room-second' })).status, 409);
+  assert.equal((await f.api('/v1/rooms', owner.token, 'POST', { name: 'Other', requestId: 'room-second' })).status, 201);
 });

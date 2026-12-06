@@ -36,6 +36,8 @@ test('native always-on-top window renders live room state while another tab is a
   await api('/v1/playback', friend.token, 'POST', { state: 'playing', track });
   const music = await context.newPage(); await music.goto('https://music.youtube.com/watch?v=fixture0001');
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.playback?.track?.title).toBe('첫 번째 곡');
+  const second = await rpc({ type: 'API', path: '/v1/rooms', method: 'POST', body: { name: '두 번째 방', requestId: crypto.randomUUID() } });
+  await rpc({ type: 'SWITCH_ROOM', roomId: room.room.id });
   await settings.bringToFront();
   await settings.locator('.nav').getByRole('button', { name: '설정', exact: true }).click();
   const ownerOpened = context.waitForEvent('page');
@@ -61,6 +63,13 @@ test('native always-on-top window renders live room state while another tab is a
   const pageCount = context.pages().length;
   await rpc({ type: 'OPEN_FLOATING' });
   assert.equal(context.pages().length, pageCount, 'reuse the existing controller rather than creating another owner');
+  assert.equal(await owner.evaluate(() => documentPictureInPicture.window.document.querySelector('#sharflower-root').shadowRoot.querySelectorAll('.room-dot').length), 2);
+  await owner.evaluate(() => documentPictureInPicture.window.document.querySelector('#sharflower-root').shadowRoot.querySelectorAll('.room-dot')[1].click());
+  await expect.poll(rows).toEqual(['첫 번째 곡']);
+  assert.equal((await rpc({ type: 'GET_APP' })).room.id, second.room.id);
+  await owner.evaluate(() => documentPictureInPicture.window.document.querySelector('#sharflower-root').shadowRoot.querySelectorAll('.room-dot')[0].click());
+  await expect.poll(rows).toEqual(['친구의 현재 곡', '첫 번째 곡']);
+
   await music.bringToFront();
   const activeUrls = await settings.evaluate(async () => (await chrome.tabs.query({ active: true })).map(tab => tab.url));
   assert.equal(activeUrls.includes(owner.url()), false, 'the owner tab is inactive while the floating window stays open');

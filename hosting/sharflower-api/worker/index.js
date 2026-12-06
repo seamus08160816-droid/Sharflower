@@ -1,3 +1,4 @@
+import { activeRoomExpression, joinedRoomsSql, roomSummary, roomSelection, roomRoute } from './rooms.js';
 import { reactionRoute } from './reactions.js';
 import { musicItem, safeImage } from './music.js';
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
@@ -44,7 +45,7 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
     }
     if (method === 'OPTIONS') { headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type'); headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS'); return new Response(null, { status: 204, headers }); }
     if (method === 'GET' && path === '/') { headers.set('Content-Type', 'text/html; charset=utf-8'); headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); return new Response(page, { headers }); }
-    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.6.1', reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
+    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.7.0', maxRooms: 5, reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
     if (!path.startsWith('/v1/')) fail(404, '요청한 기능을 찾을 수 없습니다.');
     if (!env.DB) fail(503, '공유 서버를 준비하고 있습니다.');
     const db = env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
@@ -57,22 +58,23 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
       const row = await one('INSERT INTO rate_limits VALUES (?, ?, 1) ON CONFLICT(key) DO UPDATE SET window = excluded.window, count = CASE WHEN rate_limits.window = excluded.window THEN rate_limits.count + 1 ELSE 1 END RETURNING count', key, window);
       if (row.count > max) fail(429, '잠시 후 다시 시도해 주세요.');
     }
-    const currentRoom = id => one('SELECT rooms.* FROM rooms JOIN members ON members.room_id = rooms.id WHERE members.user_id = ?', id);
+    const currentRoom = async id => (await roomSelection(one, id)).room;
     function member(user, self = false) {
       return { id: user.id, displayName: user.name, avatarUrl: user.avatar, online: user.last_seen > now - LEASE, joinedAt: user.joined_at || 0,
         lastActiveAt: user.share_activity || self ? user.last_active : null, sharePlayback: Boolean(user.share_playback), shareLastActive: Boolean(user.share_activity),
         playback: user.share_playback && user.state ? { track: user.play_item ? JSON.parse(user.play_item) : null, state: user.received_at > now - LEASE && user.last_seen > now - LEASE ? user.state : 'unknown', receivedAt: user.received_at } : null,
         recommendation: user.rec_id ? rec({ id: user.rec_id, room_id: user.room_id, sender_id: user.id, item: user.rec_item, created_at: user.rec_at }) : null };
     }
-    const memberSql = 'SELECT u.*, m.joined_at, m.room_id, p.item AS play_item, p.state, p.received_at, r.id AS rec_id, r.item AS rec_item, r.created_at AS rec_at FROM users u LEFT JOIN members m ON m.user_id = u.id LEFT JOIN playback p ON p.user_id = u.id LEFT JOIN recommendations r ON r.sender_id = u.id AND r.room_id = m.room_id AND r.active = 1';
+    const memberSql = 'SELECT u.*, m.joined_at, m.room_id, p.item AS play_item, p.state, p.received_at, r.id AS rec_id, r.item AS rec_item, r.created_at AS rec_at FROM users u LEFT JOIN members m ON m.user_id = u.id AND m.room_id = ? LEFT JOIN playback p ON p.user_id = u.id LEFT JOIN recommendations r ON r.sender_id = u.id AND r.room_id = m.room_id AND r.active = 1';
     async function snapshot(userId) {
-      const room = await currentRoom(userId);
-      const rows = await all(`${memberSql} WHERE ${room ? 'm.room_id' : 'u.id'} = ? ORDER BY m.joined_at, u.id`, room?.id || userId);
+      const { room, revision } = await roomSelection(one, userId);
+      const rooms = (await all(joinedRoomsSql, userId)).map(roomSummary);
+      const rows = await all(`${memberSql} WHERE ${room ? 'm.room_id' : 'u.id'} = ? ORDER BY m.joined_at, u.id`, room?.id || null, room?.id || userId);
       const user = rows.find(u => u.id === userId);
       if (!user) fail(401, '다시 연결해 주세요.');
       const received = await one('SELECT COALESCE(MAX(seq), 0) AS version FROM reactions WHERE recipient_id = ?', userId);
       const cursor = room ? (await one('SELECT COALESCE(MAX(seq), 0) AS cursor FROM reactions WHERE room_id = ?', room.id)).cursor : 0;
-      return { self: { ...member(user, true), receivedReactionVersion: received.version }, room: room ? { reactionCursor: cursor, id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
+      return { rooms, roomRevision: revision, self: { ...member(user, true), receivedReactionVersion: received.version }, room: room ? { reactionCursor: cursor, id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
         members: room ? rows.map(u => member(u)) : [], serverTime: now, transport: 'polling', pollIntervalMs: POLL_MS };
     }
     async function requestKey(userId, body, prefix) {
@@ -111,39 +113,9 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
       await db.batch(updates); return json(200, await snapshot(userId));
     }
     if (method === 'DELETE' && path === '/v1/me') { await db.batch([stmt("UPDATE reactions SET sender_name = '탈퇴한 사용자' WHERE sender_id = ?", userId), stmt('DELETE FROM users WHERE id = ?', userId)]); return json(200, { ok: true }); }
-    if (method === 'POST' && path === '/v1/rooms') {
-      const { key, previous } = await requestKey(userId, body, 'room');
-      if (previous) return json(200, await snapshot(userId));
-      if (!nameOf(body.name)) fail(400, '방 이름을 입력해 주세요.');
-      if (await currentRoom(userId)) fail(409, '현재 방에서 먼저 나와 주세요.');
-      const secret = await passwordHash(body.password), id = randomUUID(), code = randomBytes(6).toString('hex').toUpperCase();
-      try { await db.batch([stmt('INSERT INTO rooms VALUES (?, ?, ?, ?, ?, ?)', id, code, nameOf(body.name), userId, secret, now), stmt('INSERT INTO members VALUES (?, ?, ?)', id, userId, now), stmt('INSERT INTO requests VALUES (?, ?, ?, ?)', userId, key, id, now)]); }
-      catch (error) { if ((await requestKey(userId, body, 'room')).previous) return json(200, await snapshot(userId)); if (await currentRoom(userId)) fail(409, '현재 방에서 먼저 나와 주세요.'); throw error; }
-      return json(201, await snapshot(userId));
-    }
-    if (method === 'POST' && path === '/v1/rooms/join') {
-      await throttle(`join:${userId}`, 8);
-      const room = await one('SELECT * FROM rooms WHERE code = ?', String(body.code || '').trim().toUpperCase());
-      if (!room || !await passwordMatches(body.password, room.password_hash)) fail(403, '방 코드 또는 비밀번호를 확인해 주세요.');
-      const current = await currentRoom(userId);
-      if (current?.id === room.id) return json(200, await snapshot(userId));
-      if (current) fail(409, '현재 방에서 먼저 나와 주세요.');
-      const result = await run('INSERT INTO members SELECT id, ?, ? FROM rooms WHERE id = ? AND password_hash IS ? AND (SELECT count(*) FROM members WHERE room_id = ?) < 50 AND NOT EXISTS (SELECT 1 FROM members WHERE user_id = ?)', userId, now, room.id, room.password_hash, room.id, userId);
-      if (!result.meta.changes) fail(409, '방이 변경되었거나 정원이 찼습니다. 다시 시도해 주세요.');
-      return json(200, await snapshot(userId));
-    }
-    if (method === 'POST' && path === '/v1/rooms/leave') {
-      await db.batch([stmt('DELETE FROM rooms WHERE owner_id = ?', userId), stmt('DELETE FROM members WHERE user_id = ?', userId)]);
-      return json(200, await snapshot(userId));
-    }
-    if (method === 'PATCH' && path === '/v1/rooms/current') {
-      const room = await currentRoom(userId);
-      if (!room || room.owner_id !== userId) fail(403, '방장만 변경할 수 있습니다.');
-      const secret = body.password === undefined ? room.password_hash : await passwordHash(body.password);
-      const result = await run('UPDATE rooms SET password_hash = ? WHERE id = ? AND owner_id = ?', secret, room.id, userId);
-      if (!result.meta.changes) fail(409, '방 상태가 변경되었습니다.');
-      return json(200, await snapshot(userId));
-    }
+    const roomResult = await roomRoute({ path, method, body, userId, one, all, run, stmt, batch: statements => db.batch(statements),
+      snapshot, now, newId: randomUUID, newCode: () => randomBytes(6).toString('hex').toUpperCase(), passwordHash, passwordMatches, throttle });
+    if (roomResult) return json(roomResult.status, roomResult.data);
     if (method === 'POST' && path === '/v1/playback') {
       const user = await one('SELECT * FROM users WHERE id = ?', userId);
       if (!user.share_playback) { await run('DELETE FROM playback WHERE user_id = ?', userId); return json(200, { ok: true }); }
@@ -167,8 +139,9 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
       if (previous) return json(200, { id: previous });
       if ('recipientIds' in body || 'recipientId' in body) fail(400, '추천은 방 전체에 공유됩니다.');
       const room = await currentRoom(userId); if (!room) fail(409, '먼저 방을 만들거나 참여해 주세요.');
+      if (body.roomId !== undefined && body.roomId !== room.id) fail(409, '선택한 방이 변경되었습니다.');
       const item = musicItem(body.item), id = randomUUID();
-      try { await db.batch([stmt('UPDATE recommendations SET active = 0 WHERE room_id = ? AND sender_id = ?', room.id, userId), stmt('INSERT INTO recommendations SELECT ?, room_id, user_id, ?, 1, ? FROM members WHERE room_id = ? AND user_id = ?', id, JSON.stringify(item), now, room.id, userId), stmt('INSERT INTO requests SELECT ?, ?, id, ? FROM recommendations WHERE id = ?', userId, key, now, id), stmt('UPDATE users SET last_active = ? WHERE id = ?', now, userId)]); }
+      try { await db.batch([stmt(`UPDATE recommendations SET active = 0 WHERE room_id = ? AND sender_id = ? AND room_id = ${activeRoomExpression('recommendations.sender_id')}`, room.id, userId), stmt(`INSERT INTO recommendations SELECT ?, room_id, user_id, ?, 1, ? FROM members WHERE room_id = ? AND user_id = ? AND room_id = ${activeRoomExpression('members.user_id')}`, id, JSON.stringify(item), now, room.id, userId), stmt('INSERT INTO requests SELECT ?, ?, id, ? FROM recommendations WHERE id = ?', userId, key, now, id), stmt('UPDATE users SET last_active = ? WHERE id = ?', now, userId)]); }
       catch (error) { const existing = (await requestKey(userId, body, 'recommendation')).previous; if (existing) return json(200, { id: existing }); throw error; }
       if (!await one('SELECT id FROM recommendations WHERE id = ?', id)) fail(409, '방에서 나갔거나 방이 종료되었습니다.');
       return json(201, { id });
@@ -177,7 +150,7 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
     if (method === 'GET' && /^\/v1\/profiles\/[\w-]+$/.test(path)) {
       const id = path.slice(13), room = await currentRoom(userId);
       if (id !== userId && (!room || !await one('SELECT user_id FROM members WHERE room_id = ? AND user_id = ?', room.id, id))) fail(403, '같은 방의 프로필만 볼 수 있습니다.');
-      const user = await one(`${memberSql} WHERE u.id = ?`, id); if (!user) fail(404, '프로필을 찾을 수 없습니다.');
+      const user = await one(`${memberSql} WHERE u.id = ?`, room?.id || null, id); if (!user) fail(404, '프로필을 찾을 수 없습니다.');
       const history = id === userId ? await all('SELECT * FROM recommendations WHERE sender_id = ? ORDER BY created_at DESC LIMIT 100', id) : await all('SELECT * FROM recommendations WHERE sender_id = ? AND room_id = ? ORDER BY created_at DESC LIMIT 100', id, room.id);
       return json(200, { user: member(user, id === userId), history: history.map(rec) });
     }

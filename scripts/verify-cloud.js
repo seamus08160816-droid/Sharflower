@@ -107,8 +107,23 @@ try {
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.online, { timeout: 15_000 }).toBe(false);
   await mkdir('artifacts', { recursive: true });
   await page.screenshot({ path: 'artifacts/cloud-extension.png', fullPage: true });
+  await rpc({ type: 'API', path: '/v1/rooms/transfer', method: 'POST', body: { roomId: own.room.id, userId: friend.state.self.id } });
+  assert.equal((await api('/v1/state', friend.token)).room.ownerId, friend.state.self.id);
+  for (let index = 2; index <= 5; index++) await rpc({ type: 'API', path: '/v1/rooms', method: 'POST', body: { name: `다중 방 검증 ${index}`, requestId: crypto.randomUUID() } });
+  const many = await rpc({ type: 'GET_APP' }); assert.equal(many.rooms.length, 5);
+  const sixth = await fetch(base + '/v1/rooms', { method: 'POST', headers: { Authorization: `Bearer ${ownToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '거부되어야 하는 여섯 번째 방', requestId: crypto.randomUUID() }) });
+  assert.equal(sixth.status, 409); await sixth.text();
+  const switching = await context.newPage(); await switching.goto('https://music.youtube.com/watch?v=fixture0001');
+  const dots = switching.locator('#sharflower-root .own .room-dot'); await expect(dots).toHaveCount(5);
+  await dots.first().click(); await expect(dots.first()).toHaveAttribute('aria-pressed', 'true');
+  assert.equal((await api('/v1/state', ownToken)).room.id, own.room.id);
+  await dots.last().click(); await expect(dots.last()).toHaveAttribute('aria-pressed', 'true');
+  const selected = (await rpc({ type: 'GET_APP' })).room;
+  await rpc({ type: 'API', path: '/v1/rooms/leave', method: 'POST', body: { roomId: selected.id } });
+  await expect(dots).toHaveCount(4); assert.equal((await api('/v1/state', ownToken)).room.id, own.room.id);
+  await switching.close();
   assert.deepEqual(errors, []);
-  console.log('Public HTTPS + real Chrome: repeated emoji reactions, polling effects/ACK deduplication, private received history, all three platform payloads, Apple album recommendation, name-only signup, password room, denied wrong password, polling, room-wide recommendations, playback, profile photo/name/history, reconnect and offline presence passed.');
+  console.log('Public HTTPS + real Chrome: five-room cap, room dots/switching, owner transfer and room removal, repeated emoji reactions, polling effects/ACK deduplication, private received history, all three platform payloads, Apple album recommendation, name-only signup, password room, denied wrong password, polling, room-wide recommendations, playback, profile photo/name/history, reconnect and offline presence passed.');
 } finally {
   for (const token of [ownToken, friend?.token].filter(Boolean)) await api('/v1/me', token, 'DELETE').catch(error => console.error('Test account cleanup failed:', error.message));
   await context?.close();

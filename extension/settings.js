@@ -5,6 +5,7 @@ let state = { settings: { ...DEFAULT_SETTINGS }, members: [] };
 let tab = new URL(location.href).hash.slice(1) || 'room';
 let target = new URL(location.href).searchParams.get('profile');
 if (target) tab = 'profile';
+let roomFormsExpanded = false;
 let historyType = 'all';
 let statusTimer;
 let renderRevision = 0;
@@ -26,7 +27,7 @@ async function api(path, method = 'GET', body) {
   return result;
 }
 function profileContext(userId) {
-  return JSON.stringify([state.settings.serverUrl, state.self?.id, state.room?.id, userId]);
+  return JSON.stringify([state.settings.serverUrl, state.self?.id, userId === state.self?.id ? null : state.room?.id, userId]);
 }
 async function loadProfile(userId, force = false) {
   const user = userId === state.self?.id ? state.self : state.members.find(member => member.id === userId);
@@ -111,10 +112,12 @@ async function refresh(force = false) {
   const revision = ++refreshRevision;
   const next = await request('GET_APP');
   if (revision !== refreshRevision) return;
+  const roomChanged = state.room?.id !== next.room?.id || state.room?.ownerId !== next.room?.ownerId;
+  const explicitRefresh = forceRefreshPending;
   state = next;
-  force = forceRefreshPending; forceRefreshPending = false;
+  force = forceRefreshPending || roomChanged; forceRefreshPending = false;
   renderHeader();
-  if (!force && tab === 'profile' && profileView?.form.isConnected && profileView.context === profileContext(target || state.self?.id)) {
+  if (!explicitRefresh && tab === 'profile' && profileView?.form.isConnected && profileView.context === profileContext(target || state.self?.id)) {
     profileView.update(); return;
   }
   if (force || !document.querySelector('form[data-dirty="true"]')) await renderPane();
@@ -141,9 +144,7 @@ function connectForm(pane, serverUrl = state.settings.serverUrl) {
   }, submit); }); pane.append(form);
   pane.append(h('p', 'muted', '친구에게 받은 방 코드로 참여하세요. 별도의 서버 실행은 필요하지 않아요.'));
 }
-function roomPane(pane) {
-  if (!state.self) return connectForm(pane);
-  if (!state.room) {
+function roomForms(pane) {
     const create = h('form', 'card soft'); create.append(h('h2', '', '방 만들기'), h('p', 'muted', '방을 만들고 코드를 친구에게 건네세요.'));
     const name = field(create, '방 이름', { placeholder: '예: 오후의 작업실', maxLength: 30, required: true });
     const passwordFields = h('div'); passwordFields.hidden = true;
@@ -152,14 +153,32 @@ function roomPane(pane) {
       passwordFields.hidden = !value; password.required = value; create.dataset.dirty = 'true';
     }, false);
     create.append(passwordFields); const actions = h('div', 'actions'); const submit = button('방 만들기'); submit.type = 'submit'; actions.append(submit); create.append(actions);
-    create.addEventListener('submit', e => { e.preventDefault(); task(async () => { await api('/v1/rooms', 'POST', { name: name.value, password: localToggle.checked ? password.value : '', requestId: crypto.randomUUID() }); create.dataset.dirty = 'false'; notice('방이 만들어졌어요. 코드를 친구에게 공유해 보세요.'); }, submit); });
+    create.addEventListener('submit', e => { e.preventDefault(); task(async () => { await api('/v1/rooms', 'POST', { name: name.value, password: localToggle.checked ? password.value : '', requestId: crypto.randomUUID() }); create.dataset.dirty = 'false'; roomFormsExpanded = false; notice('방이 만들어졌어요. 코드를 친구에게 공유해 보세요.'); }, submit); });
     const join = h('form', 'card'); join.append(h('h3', '', '친구의 방에 들어가기'));
     const code = field(join, '방 코드', { value: new URL(location.href).searchParams.get('room') || '', placeholder: '친구에게 받은 코드', required: true, maxLength: 20 });
     const secret = field(join, '비밀번호 (설정된 방만)', { type: 'password', maxLength: 64, autoComplete: 'off' });
     const joinActions = h('div', 'actions'); const joinButton = button('참여하기', null, 'secondary'); joinButton.type = 'submit'; joinActions.append(joinButton); join.append(joinActions);
-    join.addEventListener('submit', e => { e.preventDefault(); task(async () => { await api('/v1/rooms/join', 'POST', { code: code.value, password: secret.value }); join.dataset.dirty = 'false'; notice('방에 들어왔어요.'); }, joinButton); });
-    pane.append(create, join); return;
+    join.addEventListener('submit', e => { e.preventDefault(); task(async () => { await api('/v1/rooms/join', 'POST', { code: code.value, password: secret.value }); join.dataset.dirty = 'false'; roomFormsExpanded = false; notice('방에 들어왔어요.'); }, joinButton); });
+    pane.append(create, join);
+}
+function roomPane(pane) {
+  if (!state.self) return connectForm(pane);
+  const rooms = state.rooms || (state.room ? [state.room] : []);
+  if (rooms.length) {
+    const choices = card(`참여 중인 방 (${rooms.length}/5)`); const list = h('div', 'room-list');
+    for (const room of rooms) {
+      const choose = button('', () => request('SWITCH_ROOM', { roomId: room.id }), 'room-choice secondary');
+      choose.setAttribute('aria-label', `${room.name} 방 선택`); choose.setAttribute('aria-pressed', String(room.id === state.room?.id));
+      const copy = h('span'); copy.append(h('strong', '', room.name), h('small', '', `${room.memberCount || 1}명${room.ownerId === state.self.id ? ' · 방장' : ''}`));
+      choose.append(copy, h('span', 'room-selected', room.id === state.room?.id ? '선택됨' : '선택')); list.append(choose);
+    }
+    choices.append(list);
+    if (rooms.length < 5) {
+      const details = h('details', 'add-room'); details.open = roomFormsExpanded; details.addEventListener('toggle', () => { if (details.isConnected) roomFormsExpanded = details.open; }); details.append(h('summary', '', '방 추가로 만들기 또는 참여하기')); roomForms(details); choices.append(details);
+    } else choices.append(h('p', 'muted', '최대 5개 방에 참여 중이에요. 다른 방을 추가하려면 한 방에서 나와 주세요.'));
+    pane.append(choices);
   }
+  if (!state.room) { roomForms(pane); return; }
   const room = state.room;
   const summary = card('', true);
   const heading = h('div', 'card-head'); heading.append(h('h2', '', room.name), h('span', 'pill', room.hasPassword ? '비밀번호 있음' : '열린 방')); summary.append(heading);
@@ -177,11 +196,24 @@ function roomPane(pane) {
     const security = h('form', 'card'); security.append(h('h3', '', '방 비밀번호 변경'), h('p', 'muted', '비워 두고 저장하면 비밀번호를 해제해요.'));
     const password = field(security, '새 비밀번호', { type: 'password', minLength: 8, maxLength: 64, autoComplete: 'new-password' });
     const save = button('변경하기', null, 'secondary'); save.type = 'submit'; const actions = h('div', 'actions'); actions.append(save); security.append(actions);
-    security.addEventListener('submit', e => { e.preventDefault(); task(async () => { await api('/v1/rooms/current', 'PATCH', { password: password.value }); security.dataset.dirty = 'false'; notice('방 설정을 저장했어요.'); }, save); }); pane.append(security);
+    security.addEventListener('submit', e => { e.preventDefault(); task(async () => { await api('/v1/rooms/current', 'PATCH', { roomId: room.id, password: password.value }); security.dataset.dirty = 'false'; notice('방 설정을 저장했어요.'); }, save); }); pane.append(security);
+    const transfer = h('form', 'card'); transfer.append(h('h3', '', '방장 권한 넘기기'));
+    const label = h('label', 'field'); label.append(h('span', '', '새 방장')); const select = h('select'); select.required = true; select.setAttribute('aria-label', '새 방장');
+    const placeholder = h('option', '', '참여자를 선택하세요'); placeholder.value = ''; select.append(placeholder);
+    for (const member of state.members.filter(member => member.id !== state.self.id)) { const option = h('option', '', member.displayName); option.value = member.id; select.append(option); }
+    select.addEventListener('change', () => { transfer.dataset.dirty = 'true'; });
+    label.append(select); transfer.append(label);
+    const handover = button('방장 권한 넘기기', null, 'secondary'); handover.type = 'submit'; handover.disabled = select.options.length <= 1;
+    transfer.append(h('p', 'muted', '선택한 참여자가 비밀번호 변경과 방 종료 권한을 갖게 됩니다. 나는 이 방에 일반 참여자로 남아요.'), handover);
+    transfer.addEventListener('submit', event => { event.preventDefault(); task(async () => {
+      if (!confirm('선택한 참여자에게 방장 권한을 넘길까요?')) return;
+      await api('/v1/rooms/transfer', 'POST', { roomId: room.id, userId: select.value }); transfer.dataset.dirty = 'false'; notice('방장 권한을 넘겼어요.');
+    }, handover); }); pane.append(transfer);
+
   }
   pane.append(button(room.ownerId === state.self.id ? '방 종료하고 나가기' : '방 나가기', async () => {
     if (!confirm(room.ownerId === state.self.id ? '방을 종료하면 모든 참여자가 방에서 나가게 됩니다. 종료할까요?' : '이 방에서 나갈까요?')) return;
-    await api('/v1/rooms/leave', 'POST', {}); notice('방에서 나왔어요.');
+    await api('/v1/rooms/leave', 'POST', { roomId: room.id }); notice('방에서 나왔어요.');
   }, 'text'));
 }
 function recommendPane(pane) {
@@ -199,7 +231,7 @@ function recommendPane(pane) {
   const track = state.self.playback?.track;
   const now = card('내가 듣던 곡 추천하기');
   if (track) {
-    now.append(musicCard(track)); now.append(button('이 곡을 방 전체에 추천', async () => { await api('/v1/recommendations', 'POST', { item: track, requestId: crypto.randomUUID() }); savedNotice(); }));
+    now.append(musicCard(track)); now.append(button('이 곡을 방 전체에 추천', async () => { await api('/v1/recommendations', 'POST', { roomId: state.room.id, item: track, requestId: crypto.randomUUID() }); savedNotice(); }));
   } else now.append(h('p', 'muted', '지원하는 음악 웹 플레이어에서 곡을 재생하면 바로 추천할 수 있어요.'));
   pane.append(now);
   const form = h('form', 'card'); form.append(h('h3', '', '다른 곡이나 앨범 추천하기'));
@@ -213,7 +245,7 @@ function recommendPane(pane) {
   const actions = h('div', 'actions'); const submit = button('방 전체에 추천하기'); submit.type = 'submit'; actions.append(submit); form.append(actions);
   form.addEventListener('submit', event => { event.preventDefault(); task(async () => {
     const item = musicItem({ type: type.value, title: title.value, artist: artist.value, sourceUrl: link.value, coverUrl: cover.value });
-    await api('/v1/recommendations', 'POST', { item, requestId: crypto.randomUUID() }); form.dataset.dirty = 'false'; savedNotice();
+    await api('/v1/recommendations', 'POST', { roomId: state.room.id, item, requestId: crypto.randomUUID() }); form.dataset.dirty = 'false'; savedNotice();
   }, submit); }); pane.append(form);
 }
 async function profilePane(pane, revision) {

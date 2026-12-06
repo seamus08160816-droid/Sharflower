@@ -10,9 +10,10 @@ node --input-type=module - "$project_root" <<'JS'
 import { readFile, writeFile } from 'node:fs/promises';
 const root = process.argv[2];
 const protocol = (await readFile(`${root}/worker/music.js`, 'utf8')).replace(/\bexport /g, '');
-const reactions = (await readFile(`${root}/worker/reactions.js`, 'utf8')).replace(/\bexport /g, '');
-const worker = (await readFile(`${root}/worker/index.js`, 'utf8')).replace("import { musicItem, safeImage } from './music.js';", '').replace("import { reactionRoute } from './reactions.js';", '');
-await writeFile(`${root}/dist/server/index.js`, `${protocol}\n${reactions}\n${worker}`);
+const rooms = (await readFile(`${root}/worker/rooms.js`, 'utf8')).replace(/\bexport /g, '');
+const reactions = (await readFile(`${root}/worker/reactions.js`, 'utf8')).replace(/\bexport /g, '').replace("import { activeRoomExpression } from './rooms.js';", '');
+const worker = (await readFile(`${root}/worker/index.js`, 'utf8')).replace("import { musicItem, safeImage } from './music.js';", '').replace("import { reactionRoute } from './reactions.js';", '').replace("import { activeRoomExpression, joinedRoomsSql, roomSummary, roomSelection, roomRoute } from './rooms.js';", '');
+await writeFile(`${root}/dist/server/index.js`, `${protocol}\n${rooms}\n${reactions}\n${worker}`);
 JS
 cp "$project_root/.openai/hosting.json" "$dist_root/.openai/hosting.json"
 

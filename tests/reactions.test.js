@@ -21,7 +21,7 @@ for (const hosted of [false, true]) test(`${hosted ? 'cloud D1' : 'local WebSock
   let now = Date.now(), app, sqlite, env, base = 'https://example.test';
   if (hosted) {
     sqlite = new DatabaseSync(':memory:'); sqlite.exec('PRAGMA foreign_keys=ON');
-    for (const file of ['0000_sharflower', '0001_reactions']) sqlite.exec(readFileSync(new URL(`../hosting/sharflower-api/drizzle/${file}.sql`, import.meta.url), 'utf8'));
+    for (const file of ['0000_sharflower', '0001_reactions', '0002_multiple_rooms']) sqlite.exec(readFileSync(new URL(`../hosting/sharflower-api/drizzle/${file}.sql`, import.meta.url), 'utf8'));
     env = { DB: new ReactionD1(sqlite) }; t.after(() => sqlite.close());
   } else {
     app = createApp({ clock: () => now }); await new Promise(r => app.server.listen(0, '127.0.0.1', r));

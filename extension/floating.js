@@ -41,7 +41,7 @@ function refresh() {
   return refreshPending;
 }
 async function action(type, payload = {}) {
-  const commands = { music: 'OPEN_MUSIC', 'focus-source': 'FOCUS_MUSIC_SOURCE', 'queue-next': 'QUEUE_NEXT', reaction: 'SEND_REACTION', control: 'CONTROL' };
+  const commands = { music: 'OPEN_MUSIC', 'focus-source': 'FOCUS_MUSIC_SOURCE', 'queue-next': 'QUEUE_NEXT', reaction: 'SEND_REACTION', 'switch-room': 'SWITCH_ROOM', control: 'CONTROL' };
   if (commands[type]) return request(commands[type], payload);
   if (type === 'profile') return request('OPEN_SETTINGS', { profile: payload.userId });
   if (type === 'settings') return request('OPEN_SETTINGS', payload);
@@ -56,7 +56,7 @@ async function openFloating() {
     // Request directly in the click handler, before any messaging or network await.
     const friends = (state.members || []).filter(member => member.id !== state.self?.id &&
       (!state.settings?.hideOfflineUsers || state.connected && member.online)).length;
-    const height = Math.max(200, 92 + (state.self?.playback?.track ? 112 : 0) + Math.min(3, friends) * 68);
+    const height = Math.max(200, 92 + (state.self?.playback?.track || state.rooms?.length || state.room ? 136 : 0) + Math.min(3, friends) * 68);
     target = await documentPictureInPicture.requestWindow({ width: 420, height, preferInitialWindowPlacement: true });
     floatingWindow = target;
     target.document.title = 'Sharflower · 항상 위';

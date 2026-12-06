@@ -9,3 +9,5 @@ body[data-popup]{width:400px;min-height:540px;max-height:600px;overflow:auto}.sh
 .reaction-people{list-style:none;margin:0;padding:0 0 0 56px;display:grid;gap:8px;font-size:14px}
 .reaction-people li{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.reaction-people time{font-size:12px;color:var(--muted,#8b8168);white-space:nowrap}
 @media(max-width:480px){.reaction-people{padding-left:0}}
+
+.room-list{display:grid;gap:8px}.room-choice{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left}.room-choice small{display:block;font-size:12px;opacity:.7}.room-choice[aria-pressed="true"]{background:#ffe447;box-shadow:0 0 0 1px #ceb33666}.room-selected{font-size:12px;white-space:nowrap}.add-room{margin-top:18px}.add-room .card{margin-top:16px}

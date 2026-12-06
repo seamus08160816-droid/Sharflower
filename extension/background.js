@@ -20,6 +20,7 @@ let representativeId;
 let retryDelay = 1000;
 let polling;
 let queueBusy = false;
+let roomSwitchChain = Promise.resolve();
 let reactionFeed;
 let reactionStateTimer;
 const seenReactions = new Set();
@@ -119,6 +120,7 @@ async function broadcast() {
 }
 async function acceptSnapshot(value) {
   if (!value?.self) return;
+  if (value.self.id === snapshot.self?.id && (value.roomRevision || 0) < (snapshot.roomRevision || 0)) return;
   if (value.self.id === snapshot.self?.id) value.self.receivedReactionVersion = Math.max(value.self.receivedReactionVersion || 0, snapshot.self.receivedReactionVersion || 0);
   const key = reactionKey(value);
   if (reactionFeed?.key !== key) {
@@ -247,6 +249,20 @@ async function handle(message, sender) {
   await ready;
   if (message.type === 'GET_OVERLAY') {
     const active = await activeTabIds(); return { ...overlayState(), active: isVisible(sender.tab, active) };
+  }
+  if (message.type === 'SWITCH_ROOM') {
+    if (sender.tab && sender.frameId !== 0) throw new Error('방을 선택할 수 없는 화면입니다.');
+    const server = settings.serverUrl, account = snapshot.self?.id;
+    const switchRoom = async () => {
+      if (settings.serverUrl !== server || snapshot.self?.id !== account) throw new Error('연결 정보가 변경되었습니다.');
+      const rooms = snapshot.rooms || (snapshot.room ? [snapshot.room] : []);
+      if (!rooms.some(room => room.id === message.roomId)) throw new Error('참여 중인 방만 선택할 수 있습니다.');
+      const next = await api('/v1/rooms/switch', { method: 'POST', body: { roomId: message.roomId } });
+      if (settings.serverUrl !== server || snapshot.self?.id !== account) throw new Error('연결 정보가 변경되었습니다.');
+      await acceptSnapshot(next); return overlayState();
+    };
+    const result = roomSwitchChain.catch(() => {}).then(switchRoom);
+    roomSwitchChain = result; return result;
   }
   if (message.type === 'SEND_REACTION') {
     if (sender.tab && sender.frameId !== 0) throw new Error('반응을 보낼 수 없는 화면입니다.');
@@ -387,7 +403,7 @@ async function handle(message, sender) {
   if (message.type === 'REFRESH_PERMISSION') { await registerOverlay(); await broadcast(); return null; }
   if (message.type === 'API') {
     const receivedRead = /^\/v1\/reactions\/received(?:\?before=\d{1,15})?$/.test(message.path) && (!message.method || message.method === 'GET');
-    if (!receivedRead && !/^\/v1\/(rooms(?:\/join|\/leave|\/current)?|recommendations(?:\/[\w-]+)?|profiles\/[\w-]+|me)$/.test(message.path)) throw new Error('허용되지 않은 요청입니다.');
+    if (!receivedRead && !/^\/v1\/(rooms(?:\/join|\/leave|\/current|\/transfer)?|recommendations(?:\/[\w-]+)?|profiles\/[\w-]+|me)$/.test(message.path)) throw new Error('허용되지 않은 요청입니다.');
     const result = await api(message.path, { method: message.method || 'GET', body: message.body });
     // Reading a profile must not announce a state change and trigger another read.
     if (!message.method || message.method === 'GET') return result;

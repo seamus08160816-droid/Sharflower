@@ -1,3 +1,4 @@
+import { activeRoomExpression } from './rooms.js';
 // Shared by the local WebSocket server and the hosted polling server.
 export const REACTION_EMOJIS = Object.freeze({ heart: '❤️', exclamation: '❗', firework: '🎉', victory: '✌️', laugh: '😄' });
 const reactionFail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -19,7 +20,7 @@ export async function reactionRoute({ url, method, body, userId, one, all, run, 
     const rows = await all('SELECT * FROM reactions WHERE recipient_id = ? AND seq < ? ORDER BY seq DESC LIMIT 51', userId, before);
     return { status: 200, data: { items: rows.slice(0, 50).map(reactionEvent), nextCursor: rows.length > 50 ? rows[49].seq : null } };
   }
-  const room = await one('SELECT room_id FROM members WHERE user_id = ?', userId);
+  const room = await one(`SELECT ${activeRoomExpression('u.id')} AS room_id FROM users u WHERE u.id = ?`, userId);
   if (!room || room.room_id !== (method === 'GET' ? url.searchParams.get('roomId') : body.roomId)) reactionFail(409, '방이 변경되었습니다. 같은 방에서 반응을 보내 주세요.');
   if (method === 'GET') {
     const after = integer('after');
@@ -49,7 +50,7 @@ export async function reactionRoute({ url, method, body, userId, one, all, run, 
     JOIN members sm ON sm.user_id = s.id JOIN members tm ON tm.room_id = sm.room_id
     JOIN users t ON t.id = tm.user_id JOIN playback p ON p.user_id = t.id
     WHERE s.id = ? AND t.id = ? AND sm.room_id = ? AND t.share_playback = 1
-    AND json_extract(p.item, '$.sourceUrl') = ? ON CONFLICT(sender_id, request_id) DO NOTHING`,
+    AND sm.room_id = ${activeRoomExpression('s.id')} AND json_extract(p.item, '$.sourceUrl') = ? ON CONFLICT(sender_id, request_id) DO NOTHING`,
     id, body.emoji, body.requestId, now, userId, body.recipientId, body.roomId, body.sourceUrl);
   const row = await one('SELECT * FROM reactions WHERE sender_id = ? AND request_id = ?', userId, body.requestId);
   if (!row) reactionFail(409, '친구의 곡이나 공개 상태가 변경되었습니다. 다시 선택해 주세요.');
