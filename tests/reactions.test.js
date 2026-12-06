@@ -48,7 +48,7 @@ for (const hosted of [false, true]) test(`${hosted ? 'cloud D1' : 'local WebSock
     }
     t.after(() => sockets.forEach(ws => ws.terminate()));
   }
-  const burst = Array.from({ length: 12 }, (_, i) => message(['heart', 'exclamation', 'firework', 'victory', 'laugh'][i % 5]));
+  const burst = Array.from({ length: 12 }, (_, i) => message(['heart', 'exclamation', 'firework', 'thumbsup', 'laugh'][i % 5]));
   const sent = await Promise.all(burst.map(body => call('/v1/reactions', a.token, 'POST', body, 201)));
   assert.equal(new Set(sent.map(r => r.event.id)).size, 12);
   assert.equal(sent[0].event.sender.id, a.state.self.id); assert.equal(sent[0].event.item.title, track.title);

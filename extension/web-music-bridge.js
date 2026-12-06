@@ -18,10 +18,13 @@
         if (/^\d{1,20}$/.test(String(id || ''))) {
           const country = /^\/[a-z]{2}\//.test(location.pathname) ? location.pathname.split('/')[1] : 'us';
           const artwork = a?.artwork?.url || item?.artwork?.url || '';
+          const position = player.currentPlaybackTime ?? player.player?.currentPlaybackTime;
           value = { ...value, title: a?.name || a?.title || value.title, artist: a?.artistName || value.artist,
             sourceUrl: `https://music.apple.com/${country}/song/${id}`,
             coverUrl: artwork.replace(/\{w\}|\{h\}/g, '300').replace(/\{f\}/g, 'jpg').replace(/\{c\}/g, 'bb') || value.coverUrl,
             state: typeof player.isPlaying === 'boolean' ? player.isPlaying ? 'playing' : 'paused' : value.state,
+            position: Number.isFinite(position) ? Math.max(0, Math.round(position * 10) / 10) : undefined,
+            canSync: player.isAuthorized !== false && ['setQueue', 'play', 'pause'].every(key => typeof player[key] === 'function'),
             canQueue: player.isAuthorized !== false && typeof player.playNext === 'function' };
         }
       }

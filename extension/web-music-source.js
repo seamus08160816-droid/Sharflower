@@ -3,13 +3,13 @@
   globalThis.__sharflowerWebSource = true;
   const platform = location.hostname === 'open.spotify.com' ? 'spotify' : location.hostname === 'music.apple.com' ? 'apple-music' : null;
   if (!platform) return;
-  let metadata = {}, sequence = 0, timer, last = '', commandBusy = false;
-  const commands = new Set();
-  const first = (root, selectors) => selectors.map(selector => root?.querySelector(selector)).find(Boolean);
-  const usable = node => Boolean(node && !node.disabled && !node.hidden && node.getAttribute('aria-disabled') !== 'true' && node.getAttribute('aria-hidden') !== 'true');
+  let metadata = {}, sequence = 0, timer, last = '';
+  const first = (root, selectors, accept = Boolean) => selectors.map(selector => root?.querySelector(selector)).find(accept);
+  const visible = node => Boolean(node && !node.hidden && node.getAttribute('aria-hidden') !== 'true' && (!node.getClientRects || node.getClientRects().length > 0));
+  const usable = node => visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
   function buttons() {
     if (platform === 'spotify') return { play: document.querySelector('[data-testid="control-button-playpause"]'), previous: document.querySelector('[data-testid="control-button-skip-back"]'), next: document.querySelector('[data-testid="control-button-skip-forward"]') };
-    return { play: first(document, ['amp-playback-controls-play button.playback-play__pause:not([aria-hidden="true"])', 'amp-playback-controls-play button.playback-play__play:not([aria-hidden="true"])', '[data-testid="play-pause"]', '.playback-controls__playback-btn']),
+    return { play: first(document, ['amp-playback-controls-play button.playback-play__pause:not([aria-hidden="true"])', 'amp-playback-controls-play button.playback-play__play:not([aria-hidden="true"])', '[data-testid="play-pause"]', '.playback-controls__playback-btn'], visible),
       previous: document.querySelector('[data-testid="playback-control-item-skip"].previous button, .skip.previous button, [data-testid="previous-track"], .playback-controls__prev-btn'),
       next: document.querySelector('[data-testid="playback-control-item-skip"].next button, .skip.next button, [data-testid="next-track"], .playback-controls__next-btn') };
   }
@@ -37,7 +37,9 @@
     const artist = platform === 'spotify' ? [...(root?.querySelectorAll('a[href*="/artist/"]') || [])].map(a => a.textContent.trim()).filter(Boolean).join(', ') || metadata.artist || '' : metadata.artist || root?.querySelector('.lcd-meta__secondary')?.textContent?.trim() || '';
     const track = valid && title ? { platform, type: 'track', title, artist, sourceUrl, coverUrl: spotifyTrack?.coverUrl || root?.querySelector('img')?.src || metadata.coverUrl || '' } : null;
     let state = metadata.state;
-    if (platform === 'apple-music' && ['playing', 'paused', 'stopped'].includes(metadata.state)) state = metadata.state;
+    if (platform === 'apple-music' && controls.play?.classList?.contains('playback-play__pause')) state = 'playing';
+    else if (platform === 'apple-music' && controls.play?.classList?.contains('playback-play__play')) state = 'paused';
+    else if (platform === 'apple-music' && ['playing', 'paused', 'stopped'].includes(metadata.state)) state = metadata.state;
     else if (platform === 'spotify' && usable(controls.play)) {
       const label = controls.play.getAttribute('aria-label') || '';
       if (/pause|일시\s*정지|一時停止/i.test(label)) state = 'playing';
@@ -45,7 +47,7 @@
     }
     else if (media) state = media.ended ? 'stopped' : media.paused ? 'paused' : media.readyState >= 3 ? 'playing' : 'unknown';
     if (!track || !['playing', 'paused', 'stopped'].includes(state)) state = 'unknown';
-    return { track, state, capabilities: { play: usable(controls.play), previous: usable(controls.previous), next: usable(controls.next),
+    return { track, state, capabilities: { sync: Boolean(track && state !== 'unknown' && (platform === 'apple-music' ? metadata.canSync : usable(controls.play))), play: usable(controls.play), previous: usable(controls.previous), next: usable(controls.next),
       queue: Boolean(track && state !== 'unknown' && (platform === 'apple-music' ? metadata.canQueue : document.querySelector('[data-testid="search-input"], input[role="searchbox"]'))) } };
   }
   async function report(force = false) {
@@ -63,28 +65,11 @@
   new MutationObserver(records => { if (records.some(record => !record.target.closest?.('#sharflower-root'))) schedule(); }).observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'src', 'href', 'disabled', 'aria-disabled', 'aria-hidden', 'data-uri', 'data-spotify-uri', 'data-context-item-uri'] });
   document.addEventListener('playing', schedule, true); document.addEventListener('pause', schedule, true);
   setInterval(() => report(true), 15_000); report(true);
+  const control = SharflowerSourceControls({ read, buttons, usable, position: () => Number.isFinite(metadata.position) ? metadata.position : document.querySelector('audio, video')?.currentTime || 0, report });
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-    if (message.type === 'SOURCE_REFRESH') { report(true).then(() => respond({ ok: true })); return true; }
+    if (message.type === 'SOURCE_REFRESH') { report(true).catch(() => {}); respond({ ok: true }); return true; }
     if (message.type !== 'SOURCE_CONTROL') return;
-    (async () => {
-      if (commandBusy || commands.has(message.commandId)) throw new Error('이전 명령을 처리하고 있어요.');
-      const before = read();
-      if (message.expectedUrl && before.track?.sourceUrl !== message.expectedUrl) throw new Error('현재 곡이 변경되었습니다. 다시 눌러 주세요.');
-      const key = ['play', 'pause'].includes(message.action) ? 'play' : message.action;
-      if (!['previous', 'next', 'play'].includes(key) || !usable(buttons()[key])) throw new Error('현재 사용할 수 없는 기능입니다.');
-      commands.add(message.commandId); if (commands.size > 100) commands.delete(commands.values().next().value);
-      commandBusy = true;
-      try {
-        const unchanged = message.action === 'play' && before.state === 'playing' || message.action === 'pause' && before.state === 'paused';
-        if (!unchanged) buttons()[key].click();
-        for (let attempt = 0; attempt < 26; attempt++) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-          const after = read();
-          if (message.action === 'play' ? after.state === 'playing' : message.action === 'pause' ? after.state === 'paused' : after.track?.sourceUrl && after.track.sourceUrl !== before.track?.sourceUrl) { await report(true); return { ok: true }; }
-        }
-        throw new Error('원본 웹 플레이어에서 상태를 확인해 주세요.');
-      } finally { commandBusy = false; }
-    })().then(respond).catch(error => respond({ ok: false, error: error.message }));
+    control(message).then(respond);
     return true;
   });
 })();

@@ -52,6 +52,7 @@ test('native Chrome: five dots below pause switch only the room, persist selecti
   await mkdir('artifacts',{recursive:true}); await music.screenshot({path:'artifacts/room-dots.png'});
   await settings.bringToFront(); await settings.locator('.nav').getByRole('button',{name:'나의 방',exact:true}).click();
   await expect(settings.locator('.room-choice')).toHaveCount(5); await expect(settings.getByText('방 추가로 만들기 또는 참여하기',{exact:true})).toHaveCount(0);
+  await settings.getByText('방 관리',{exact:true}).click();
   await settings.getByLabel('새 방장',{exact:true}).selectOption(friend.state.self.id);
   await settings.getByRole('button',{name:'방장 권한 넘기기',exact:true}).click();
   await settings.getByRole('button',{name:'권한 넘기기 확인',exact:true}).click();

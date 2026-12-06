@@ -8,7 +8,7 @@ import { findChrome } from '../scripts/chrome.js';
 
 import { attachPopup } from './helpers/popup.js';
 
-test('real toolbar popup retains a pending photo picker across updates and saves photo and name', { timeout: 45_000 }, async t => {
+test('real toolbar popup edits the avatar directly and auto-saves photo and name across realtime updates', { timeout: 45_000 }, async t => {
   const executablePath = await findChrome();
   if (!executablePath) { t.skip('Chrome is required for toolbar popup verification.'); return; }
   const app = createApp(); await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
@@ -29,19 +29,6 @@ test('real toolbar popup retains a pending photo picker across updates and saves
   const target = (await cdp.send('Target.getTargets')).targetInfos.find(target => target.url === `chrome-extension://${id}/popup.html`);
   assert.ok(target, 'Use the actual toolbar popup, not popup.html inside a normal tab');
   popup = await attachPopup(cdp, target.targetId);
-  const clickSave = async () => {
-    await expect.poll(() => popup.evaluate('Boolean(document.querySelector("form button[type=submit]") && !document.querySelector("form button[type=submit]").disabled)')).toBe(true);
-    const button = await popup.evaluate(`(() => {
-      const button = document.querySelector('form button[type=submit]');
-      button.scrollIntoView({ block: 'center' });
-      const rect = button.getBoundingClientRect();
-      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
-        visible: rect.top >= 0 && rect.bottom <= innerHeight && !button.disabled };
-    })()`);
-    assert.equal(button.visible, true, 'The save button must be reachable inside the popup');
-    await popup.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: button.x, y: button.y, button: 'left', clickCount: 1 });
-    await popup.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: button.x, y: button.y, button: 'left', clickCount: 1 });
-  };
   await expect.poll(() => popup.evaluate('Boolean(document.querySelector("[data-tab=profile]"))')).toBe(true);
   await popup.evaluate('document.querySelector("[data-tab=profile]").click()');
   await expect.poll(() => popup.evaluate('Boolean(document.querySelector("input[type=file]"))')).toBe(true);
@@ -60,7 +47,7 @@ test('real toolbar popup retains a pending photo picker across updates and saves
   await popup.send('Page.enable');
   await popup.send('Page.setInterceptFileChooserDialog', { enabled: true });
   const chooserOpened = popup.event('Page.fileChooserOpened');
-  await popup.evaluate('window.pendingPhotoInput.click()');
+  await popup.evaluate('document.querySelector(".avatar-editor").click()');
   const chooser = await chooserOpened;
   // Reproduce updates while the user is still choosing a photo, before any input event.
   for (const hidden of [true, false]) {
@@ -71,14 +58,12 @@ test('real toolbar popup retains a pending photo picker across updates and saves
   }
   await popup.send('DOM.setFileInputFiles', { files: [resolve('extension/icons/icon-128.png')], backendNodeId: chooser.backendNodeId });
   assert.equal(await popup.evaluate('document.querySelector("input[type=file]").files.length'), 1);
-  await clickSave();
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.avatarUrl).toMatch(/^data:image\/webp;base64,/);
   assert.equal((await rpc({ type: 'GET_APP' })).self.displayName, initial.self.displayName, 'Photo-only edits save without needing to edit the name');
   await expect.poll(() => popup.evaluate('document.querySelector(".profile-head .face img")?.src || ""')).toMatch(/^data:image\/webp;base64,/);
   await expect.poll(() => popup.evaluate('document.querySelector("form").dataset.dirty || "false"')).toBe('false');
   await popup.evaluate(`const name = document.querySelector('form input:not([type=file])');
     name.value = '팝업에서 저장한 이름'; name.dispatchEvent(new Event('input', { bubbles: true }));`);
-  await clickSave();
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.displayName).toBe('팝업에서 저장한 이름');
   await expect.poll(() => popup.evaluate('document.querySelector(".profile-head h2").textContent')).toBe('팝업에서 저장한 이름');
   await mkdir('artifacts', { recursive: true });

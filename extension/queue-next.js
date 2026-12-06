@@ -6,7 +6,7 @@ export async function queueNextInPage(videoId, expectedVideoId, itemType = 'trac
     if (location.origin !== 'https://music.youtube.com' || !['track', 'album'].includes(itemType) || !(itemType === 'album' ? /^[\w-]{5,200}$/.test(videoId) : /^[\w-]{11}$/.test(videoId)) || !/^[\w-]{11}$/.test(expectedVideoId || '')) {
       throw new Error('추가할 곡과 유튜브 뮤직 연결을 확인해 주세요.');
     }
-    if (window.__sharflowerQueueBusy) throw new Error('이전 곡 추가를 처리하고 있어요.');
+    if (window.__sharflowerQueueBusy || window.__sharflowerFollowBusy) throw new Error('플레이어의 이전 작업을 처리하고 있어요.');
     window.__sharflowerQueueBusy = true; locked = true;
     const queue = document.querySelector('ytmusic-player-queue #queue, #queue');
     const app = document.querySelector('ytmusic-app');

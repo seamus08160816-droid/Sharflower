@@ -3,7 +3,7 @@ export async function queueAppleMusicInPage(id, expectedId, type = 'track') {
   let locked = false;
   try {
     if (location.origin !== 'https://music.apple.com' || !/^\d{1,20}$/.test(id) || !/^\d{1,20}$/.test(expectedId || '') || !['track', 'album'].includes(type)) throw new Error('Apple Music 음악 링크를 확인해 주세요.');
-    if (window.__sharflowerWebQueueBusy) throw new Error('이전 곡 추가를 처리하고 있어요.');
+    if (window.__sharflowerWebQueueBusy || window.__sharflowerFollowBusy) throw new Error('플레이어의 이전 작업을 처리하고 있어요.');
     const player = window.MusicKit?.getInstance?.();
     const itemId = item => String(item?.attributes?.playParams?.catalogId || item?.attributes?.playParams?.id || item?.playParams?.catalogId || item?.playParams?.id || item?.id || '');
     if (!player || typeof player.playNext !== 'function' || player.isAuthorized === false) throw new Error('Apple Music 웹에서 로그인하고 음악을 먼저 재생해 주세요.');
@@ -21,7 +21,7 @@ export async function queueSpotifyInPage(id, expectedId, type = 'track', searchT
   let locked = false, search, oldQuery, query;
   try {
     if (location.origin !== 'https://open.spotify.com' || !/^[A-Za-z0-9]{22}$/.test(id) || !/^[A-Za-z0-9]{22}$/.test(expectedId || '') || !['track', 'album'].includes(type)) throw new Error('Spotify 음악 링크를 확인해 주세요.');
-    if (window.__sharflowerWebQueueBusy) throw new Error('이전 곡 추가를 처리하고 있어요.');
+    if (window.__sharflowerWebQueueBusy || window.__sharflowerFollowBusy) throw new Error('플레이어의 이전 작업을 처리하고 있어요.');
     const currentId = () => {
       const track = globalThis.SharflowerSpotifyTrack?.();
       if (track) return new URL(track.sourceUrl).pathname.split('/').at(-1);

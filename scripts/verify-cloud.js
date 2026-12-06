@@ -77,14 +77,28 @@ try {
   });
   await friendRow.locator('.avatar').click();
   const picker = root.getByRole('dialog', { name: '곡에 반응 보내기' });
-  for (const label of ['하트', '느낌표', '폭죽', '브이', '웃음']) await picker.getByRole('button', { name: `${label} 반응 보내기`, exact: true }).click({ force: true });
+  for (const label of ['하트', '느낌표', '폭죽', '따봉', '웃음']) await picker.getByRole('button', { name: `${label} 반응 보내기`, exact: true }).click({ force: true });
   await expect.poll(() => music.evaluate(() => cloudReactionIds.length)).toBe(5);
   assert.equal((await api('/v1/reactions/received', friend.token)).items.length, 5);
   const ownTrack = (await api('/v1/state', ownToken)).self.playback.track;
   for (let i = 0; i < 2; i++) await api('/v1/reactions', friend.token, 'POST', { roomId: own.room.id, recipientId: own.self.id, sourceUrl: ownTrack.sourceUrl, emoji: 'heart', requestId: crypto.randomUUID() });
   await expect.poll(() => music.evaluate(() => cloudReactionIds.length), { timeout: 15_000 }).toBe(7);
   assert.equal(new Set(await music.evaluate(() => cloudReactionIds)).size, 7, 'Polling and immediate acknowledgements must not duplicate effects');
-  await music.keyboard.press('Escape'); await music.close();
+  await music.keyboard.press('Escape');
+  const followed = { title: 'Cloud follow test', sourceUrl: 'https://music.youtube.com/watch?v=fixture0002' };
+  await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: followed });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.playback?.track?.sourceUrl, { timeout: 15_000 }).toBe(followed.sourceUrl);
+  await friendRow.locator('.avatar').click();
+  await root.getByRole('button', { name: '동기화', exact: true }).click();
+  await expect.poll(() => music.evaluate(() => fixture.index), { timeout: 15_000 }).toBe(1);
+  await api('/v1/playback', friend.token, 'POST', { state: 'paused', track: followed });
+  await expect.poll(() => music.evaluate(() => fixture.paused), { timeout: 15_000 }).toBe(true);
+  await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: { ...followed, sourceUrl: 'https://music.youtube.com/watch?v=fixture0003' } });
+  await expect.poll(() => music.evaluate(() => [fixture.index, fixture.paused]), { timeout: 15_000 }).toEqual([2, false]);
+  await music.keyboard.press('Escape');
+  await root.locator('.own').getByRole('button', { name: '동기화 중지', exact: true }).click();
+  assert.equal((await rpc({ type: 'GET_APP' })).following.active, false);
+  await music.close();
 
   await page.locator('.nav').getByRole('button', { name: '프로필', exact: true }).click();
   await expect(page.getByLabel('이름', { exact: true })).toBeVisible();
@@ -92,7 +106,6 @@ try {
   await expect(page.locator('.received-reactions')).toContainText('첫 번째 곡');
   await page.getByLabel('이름', { exact: true }).fill('클라우드 프로필 저장 확인');
   await page.getByLabel('프로필 사진', { exact: true }).setInputFiles(resolve('extension/icons/icon-128.png'));
-  await page.getByRole('button', { name: '프로필 저장', exact: true }).click();
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.displayName).toBe('클라우드 프로필 저장 확인');
   assert.ok((await rpc({ type: 'GET_APP' })).self.avatarUrl.startsWith('data:image/webp;base64,'));
   await page.reload();
@@ -123,7 +136,7 @@ try {
   await expect(dots).toHaveCount(4); assert.equal((await api('/v1/state', ownToken)).room.id, own.room.id);
   await switching.close();
   assert.deepEqual(errors, []);
-  console.log('Public HTTPS + real Chrome: five-room cap, room dots/switching, owner transfer and room removal, repeated emoji reactions, polling effects/ACK deduplication, private received history, all three platform payloads, Apple album recommendation, name-only signup, password room, denied wrong password, polling, room-wide recommendations, playback, profile photo/name/history, reconnect and offline presence passed.');
+  console.log('Public HTTPS + isolated Chrome: continuous follow through polling, follow stop, thumbs-up and repeated reactions, ACK deduplication, private history, three-platform payloads, recommendations, profile autosave, reconnect, presence and multi-room checks passed.');
 } finally {
   for (const token of [ownToken, friend?.token].filter(Boolean)) await api('/v1/me', token, 'DELETE').catch(error => console.error('Test account cleanup failed:', error.message));
   await context?.close();

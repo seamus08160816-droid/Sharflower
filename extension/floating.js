@@ -18,6 +18,8 @@ async function request(type, payload = {}) {
 }
 function showError(error) { errorBox.textContent = error.message || String(error); errorBox.hidden = false; }
 function update() {
+  document.documentElement.dataset.theme = state?.settings?.theme || 'auto';
+  if (floatingWindow && !floatingWindow.closed) floatingWindow.document.documentElement.dataset.theme = state?.settings?.theme || 'auto';
   const supported = Boolean(window.documentPictureInPicture?.requestWindow);
   const isOpen = Boolean(floatingWindow && !floatingWindow.closed);
   openButton.disabled = opening || !supported || !state?.self;
@@ -41,7 +43,7 @@ function refresh() {
   return refreshPending;
 }
 async function action(type, payload = {}) {
-  const commands = { music: 'OPEN_MUSIC', 'focus-source': 'FOCUS_MUSIC_SOURCE', 'queue-next': 'QUEUE_NEXT', reaction: 'SEND_REACTION', 'switch-room': 'SWITCH_ROOM', control: 'CONTROL' };
+  const commands = { music: 'OPEN_MUSIC', 'focus-source': 'FOCUS_MUSIC_SOURCE', 'queue-next': 'QUEUE_NEXT', 'start-follow': 'START_FOLLOW', 'stop-follow': 'STOP_FOLLOW', 'recommend-current': 'RECOMMEND_CURRENT', reaction: 'SEND_REACTION', 'switch-room': 'SWITCH_ROOM', control: 'CONTROL' };
   if (commands[type]) return request(commands[type], payload);
   if (type === 'profile') return request('OPEN_SETTINGS', { profile: payload.userId });
   if (type === 'settings') return request('OPEN_SETTINGS', payload);
@@ -59,11 +61,17 @@ async function openFloating() {
     const height = Math.max(200, 92 + (state.self?.playback?.track || state.rooms?.length || state.room ? 136 : 0) + Math.min(3, friends) * 68);
     target = await documentPictureInPicture.requestWindow({ width: 420, height, preferInitialWindowPlacement: true });
     floatingWindow = target;
+    const keepUsableWidth = () => {
+      if (target.closed || target.innerWidth >= 320) return;
+      try { target.resizeTo(320 + Math.max(0, target.outerWidth - target.innerWidth), target.outerHeight); } catch { /* Responsive controls remain available if the browser limits resizing. */ }
+    };
+    target.addEventListener('resize', keepUsableWidth);
     target.document.title = 'Sharflower · 항상 위';
     target.document.documentElement.lang = 'ko';
     target.document.documentElement.dataset.floating = 'true';
     const style = target.document.createElement('style');
-    style.textContent = [...document.styleSheets].map(sheet => [...sheet.cssRules].map(rule => rule.cssText).join('\n')).join('\n');
+    const stylesheetText = sheet => [...sheet.cssRules].map(rule => rule.styleSheet ? stylesheetText(rule.styleSheet) : rule.cssText).join('\n');
+    style.textContent = [...document.styleSheets].map(stylesheetText).join('\n');
     target.document.head.append(style);
     const header = target.document.createElement('header'); header.className = 'pip-header';
     const label = target.document.createElement('span'); label.className = 'pip-caption';

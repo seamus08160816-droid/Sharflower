@@ -1,11 +1,17 @@
 import { DEFAULT_SETTINGS, SONG_TITLE_LANGUAGES, musicItem, relativeTime, PLATFORM_NAMES, platformOfUrl } from './shared.js';
 
+import { ProfileAutosave } from './profile-autosave.js';
+
 const app = document.querySelector('#app');
 let state = { settings: { ...DEFAULT_SETTINGS }, members: [] };
 let tab = new URL(location.href).hash.slice(1) || 'room';
 let target = new URL(location.href).searchParams.get('profile');
 if (target) tab = 'profile';
 let roomFormsExpanded = false;
+let roomManagementExpanded = false;
+let profileDraft;
+let linkRecommendationExpanded = false;
+let advancedSettingsExpanded = false;
 let historyType = 'all';
 let statusTimer;
 let renderRevision = 0;
@@ -149,7 +155,7 @@ async function refresh(force = false) {
   if (force || !document.querySelector('form[data-dirty="true"]')) await renderPane();
 }
 function renderHeader() {
-  const title = titles[tab] || titles.room;
+  const title = tab === 'profile' ? target && target !== state.self?.id ? '친구 프로필' : '내 프로필' : titles[tab] || titles.room;
   document.querySelector('h1').textContent = title;
   const status = document.querySelector('.connection'); status.className = `connection${state.connected ? ' online' : ''}`;
   status.textContent = state.connected ? '연결됨' : state.self ? '재연결 중' : '연결 전';
@@ -191,13 +197,14 @@ function roomPane(pane) {
   if (!state.self) return connectForm(pane);
   const rooms = state.rooms || (state.room ? [state.room] : []);
   if (rooms.length) {
-    const choices = card(`참여 중인 방 (${rooms.length}/5)`); const list = h('div', 'room-list');
+    const choices = card(`참여 중인 방 (${rooms.length}/5)`); choices.classList.add('flat-section', 'room-switching'); const list = h('div', 'room-list');
     for (const room of rooms) {
       const choose = button('', () => request('SWITCH_ROOM', { roomId: room.id }), 'room-choice secondary');
       choose.setAttribute('aria-label', `${room.name} 방 선택`); choose.setAttribute('aria-pressed', String(room.id === state.room?.id));
       const copy = h('span'); copy.append(h('strong', '', room.name), h('small', '', `${room.memberCount || 1}명${room.ownerId === state.self.id ? ' · 방장' : ''}`));
-      choose.append(copy, h('span', 'room-selected', room.id === state.room?.id ? '선택됨' : '선택')); list.append(choose);
+      choose.append(copy, h('span', 'room-selected', room.id === state.room?.id ? '●' : '')); list.append(choose);
     }
+    if (rooms.length === 1) { choices.querySelector('h3').hidden = true; list.hidden = true; choices.classList.add('single-room'); }
     choices.append(list);
     if (rooms.length < 5) {
       const details = h('details', 'add-room'); details.open = roomFormsExpanded; details.addEventListener('toggle', () => { if (details.isConnected) roomFormsExpanded = details.open; }); details.append(h('summary', '', '방 추가로 만들기 또는 참여하기')); roomForms(details); choices.append(details);
@@ -208,10 +215,9 @@ function roomPane(pane) {
   const room = state.room;
   const summary = card('', true);
   const heading = h('div', 'card-head'); heading.append(h('h2', '', room.name), h('span', 'pill', room.hasPassword ? '비밀번호 있음' : '열린 방')); summary.append(heading);
-  summary.append(h('p', 'muted', '이 코드를 공유하면 같은 방에서 음악을 볼 수 있어요.'), h('div', 'room-code', room.code));
-  summary.append(button('방 코드 복사', async () => { await navigator.clipboard.writeText(room.code); notice('방 코드를 복사했어요.'); }, 'secondary'));
-  pane.append(summary);
-  const people = card('방 참여자'); const list = h('div', 'member-list');
+  const share = h('div', 'room-share'); share.append(h('div', 'room-code', room.code), button('방 코드 복사', async () => { await navigator.clipboard.writeText(room.code); notice('복사했어요.'); }, 'secondary'));
+  summary.append(share); pane.prepend(summary);
+  const people = card('방 참여자'); people.classList.add('flat-section'); const list = h('div', 'member-list');
   for (const member of state.members) {
     const item = button('', () => { tab = 'profile'; target = member.id; return render(); }, 'member', false);
     const copy = h('span', 'member-copy'); copy.append(h('span', 'member-name', `${member.displayName}${member.id === state.self.id ? ' (나)' : ''}${member.id === room.ownerId ? ' · 방장' : ''}`), h('small', '', member.playback?.track?.title || (member.online ? '음악을 고르는 중' : '오프라인')));
@@ -219,10 +225,13 @@ function roomPane(pane) {
   }
   people.append(list); pane.append(people);
   if (room.ownerId === state.self.id) {
+    const management = h('details', 'room-management'); management.open = roomManagementExpanded; management.append(h('summary', '', '방 관리'));
+    management.addEventListener('toggle', () => { if (management.isConnected) roomManagementExpanded = management.open; });
+    pane.append(management);
     const security = h('form', 'card'); security.append(h('h3', '', '방 비밀번호 변경'), h('p', 'muted', '비워 두고 저장하면 비밀번호를 해제해요.'));
     const password = field(security, '새 비밀번호', { type: 'password', minLength: 8, maxLength: 64, autoComplete: 'new-password' });
     const save = button('변경하기', null, 'secondary'); save.type = 'submit'; const actions = h('div', 'actions'); actions.append(save); security.append(actions);
-    security.addEventListener('submit', e => { e.preventDefault(); task(async () => { await api('/v1/rooms/current', 'PATCH', { roomId: room.id, password: password.value }); security.dataset.dirty = 'false'; notice('방 설정을 저장했어요.'); }, save); }); pane.append(security);
+    security.addEventListener('submit', e => { e.preventDefault(); task(async () => { await api('/v1/rooms/current', 'PATCH', { roomId: room.id, password: password.value }); security.dataset.dirty = 'false'; notice('방 설정을 저장했어요.'); }, save); }); management.append(security);
     const transfer = h('form', 'card'); transfer.append(h('h3', '', '방장 권한 넘기기'));
     const label = h('label', 'field'); label.append(h('span', '', '새 방장')); const select = h('select'); select.required = true; select.setAttribute('aria-label', '새 방장');
     const placeholder = h('option', '', '참여자를 선택하세요'); placeholder.value = ''; select.append(placeholder);
@@ -246,10 +255,10 @@ function roomPane(pane) {
       const member = state.members.find(member => member.id === select.value && member.id !== state.self.id);
       if (!member) { notice('권한을 넘길 참여자를 선택해 주세요.', true); return; }
       select.disabled = true; confirmation.show({ id: member.id, displayName: member.displayName });
-    }); pane.append(transfer);
+    }); management.append(transfer);
 
   }
-  const leaveForm = h('form'); leaveForm.addEventListener('submit', event => event.preventDefault());
+  const leaveForm = h('form', 'room-leave'); leaveForm.addEventListener('submit', event => event.preventDefault());
   const leave = button(room.ownerId === state.self.id ? '방 종료하고 나가기' : '방 나가기', null, 'text'); leaveForm.append(leave);
   const leaving = inlineConfirmation(leaveForm, leave, {
     label: '방 나가기 확인', confirmText: room.ownerId === state.self.id ? '방 종료 확인' : '방 나가기 확인',
@@ -258,24 +267,22 @@ function roomPane(pane) {
   });
   leave.addEventListener('click', () => leaving.show()); pane.append(leaveForm);
 }
-function recommendPane(pane) {
+async function recommendPane(pane) {
   if (!state.self) return connectForm(pane);
-  if (!state.room) { pane.append(h('p', 'empty', '먼저 방을 만들거나 친구의 방에 참여해 주세요.')); return; }
-  const intro = card('', true); intro.append(h('h3', '', '이 방의 모든 친구에게 보여요'), h('p', 'muted', '추천은 재생 중인 커버 옆에 살짝 겹쳐 보여요. 친구가 커버를 누르면 플랫폼을 확인하고 음악을 열거나 같은 플랫폼의 다음 곡으로 추가할 수 있어요.')); pane.append(intro);
-  const solo = !(state.members || []).some(member => member.id !== state.self.id);
-  if (solo) intro.append(h('p', 'muted', '혼자 있어도 추천곡을 저장할 수 있어요. 나중에 들어오는 친구에게도 보여요.'));
-  const savedNotice = () => notice(solo ? '추천곡을 저장했어요. 친구가 들어오면 함께 볼 수 있어요.' : '방의 모든 친구에게 추천했어요.');
+  if (!state.room) { pane.append(h('p', 'empty', '추천할 방을 선택해 주세요.')); return recommendationHistory(pane, state.self.id, () => pane.isConnected && tab === 'recommend', '내 추천 이력').reload(); }
+  pane.append(h('p', 'pane-context', state.room.name + '에 공유'));
+  const savedNotice = () => notice('추천했어요.');
   const current = state.self.recommendation;
   if (current) {
-    const active = card('지금 내가 추천하는 음악'); active.append(musicCard(current.item));
+    const active = card('추천 중'); active.classList.add('flat-section'); active.append(musicCard(current.item));
     active.append(button('추천 해제', async () => { await api(`/v1/recommendations/${current.id}`, 'DELETE'); notice('추천을 해제했어요.'); }, 'text')); pane.append(active);
   }
   const track = state.self.playback?.track;
-  const now = card('내가 듣던 곡 추천하기');
+  const now = card('지금 듣는 곡'); now.classList.add('recommend-now');
   if (track) {
-    now.append(musicCard(track)); now.append(button('이 곡을 방 전체에 추천', async () => { await api('/v1/recommendations', 'POST', { roomId: state.room.id, item: track, requestId: crypto.randomUUID() }); savedNotice(); }));
+    now.append(musicCard(track)); now.append(button('지금 곡 추천', async () => { await api('/v1/recommendations', 'POST', { roomId: state.room.id, item: track, requestId: crypto.randomUUID() }); savedNotice(); }));
   } else now.append(h('p', 'muted', '지원하는 음악 웹 플레이어에서 곡을 재생하면 바로 추천할 수 있어요.'));
-  pane.append(now);
+  pane.insertBefore(now, pane.querySelector('.card'));
   const form = h('form', 'card'); form.append(h('h3', '', '다른 곡이나 앨범 추천하기'));
   const link = field(form, '음악 링크', { type: 'url', required: true, placeholder: 'YouTube Music, Spotify, Apple Music 링크' });
   const title = field(form, '곡·앨범 이름', { required: true, maxLength: 200 });
@@ -288,7 +295,96 @@ function recommendPane(pane) {
   form.addEventListener('submit', event => { event.preventDefault(); task(async () => {
     const item = musicItem({ type: type.value, title: title.value, artist: artist.value, sourceUrl: link.value, coverUrl: cover.value });
     await api('/v1/recommendations', 'POST', { roomId: state.room.id, item, requestId: crypto.randomUUID() }); form.dataset.dirty = 'false'; savedNotice();
-  }, submit); }); pane.append(form);
+  }, submit); });
+  const other = h('details', 'link-recommendation'); other.open = linkRecommendationExpanded; other.addEventListener('toggle', () => { if (other.isConnected) linkRecommendationExpanded = other.open; }); other.append(h('summary', '', '링크로 추천'), form); pane.append(other);
+  await recommendationHistory(pane, state.self.id, () => pane.isConnected && tab === 'recommend', '내 추천 이력').reload();
+}
+function recommendationHistory(pane, userId, current, title) {
+  const history = card(title); history.classList.add('recommendation-history', 'flat-section');
+  const filters = h('div', 'filter');
+  for (const [value, label] of [['all', '전체'], ['track', '곡'], ['album', '앨범']]) filters.append(button(label, () => {
+    historyType = value;
+    [...filters.children].forEach((item, index) => item.classList.toggle('active', ['all', 'track', 'album'][index] === value));
+    return reload();
+  }, value === historyType ? 'active' : '', false));
+  const contents = h('div'); history.append(filters, contents); pane.append(history);
+  let revision = 0;
+  async function reload(force = false) {
+    const requestRevision = ++revision;
+    contents.replaceChildren(h('p', 'empty', '불러오는 중…'));
+    try {
+      const profile = await loadProfile(userId, force);
+      if (!current() || !contents.isConnected || requestRevision !== revision) return;
+      contents.replaceChildren();
+      const items = profile.history.filter(entry => historyType === 'all' || entry.item.type === historyType);
+      if (!items.length) contents.append(h('p', 'empty', '아직 추천한 음악이 없어요.'));
+      for (const entry of items) {
+        const link = h('a', 'history-row'); link.href = entry.item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer';
+        const copy = h('div', 'music-copy'); copy.append(h('strong', '', entry.item.title), h('small', '', entry.item.artist));
+        const time = h('time', '', relativeTime(entry.createdAt)); time.title = new Date(entry.createdAt).toLocaleString();
+        link.append(artwork(entry.item), copy, time); contents.append(link);
+      }
+    } catch {
+      if (!current() || !contents.isConnected || requestRevision !== revision) return;
+      contents.replaceChildren(h('p', 'empty', '추천 이력을 불러오지 못했어요.'), button('추천 이력 다시 불러오기', () => reload(true), 'secondary', false));
+    }
+  }
+  return { reload };
+}
+function profileEditor(pane, user, context) {
+  if (profileDraft?.context !== context) {
+    profileDraft = new ProfileAutosave({ values: { displayName: user.displayName, avatarUrl: user.avatarUrl || '' },
+      isCurrent: () => profileContext(user.id) === context,
+      save: body => api('/v1/me', 'PATCH', body), onSaved: () => refresh() });
+    profileDraft.context = context;
+  }
+  const draft = profileDraft;
+  const form = h('form', 'profile-head profile-editor');
+  const avatar = h('button', 'avatar-editor'); avatar.type = 'button'; avatar.setAttribute('aria-label', '프로필 사진 변경');
+  const edit = h('span', 'avatar-edit-icon', '✎'); edit.setAttribute('aria-hidden', 'true');
+  avatar.append(face({ ...user, avatarUrl: draft.values.avatarUrl }), edit);
+  const photo = h('input', 'photo-input'); photo.type = 'file'; photo.accept = 'image/png,image/jpeg,image/webp';
+  photo.tabIndex = -1; photo.setAttribute('aria-label', '프로필 사진');
+  avatar.addEventListener('click', () => photo.click());
+  photo.addEventListener('click', () => { form.dataset.dirty = 'true'; });
+  photo.addEventListener('cancel', () => { form.dataset.dirty = String(draft.pending.size > 0 || draft.saving); });
+  const copy = h('div', 'profile-copy');
+  const heading = h('h2', 'sr-only', user.displayName);
+  const label = h('label', 'profile-name-field'); label.append(h('span', 'sr-only', '이름'));
+  const name = h('input'); name.value = draft.values.displayName; name.maxLength = 30; name.required = true;
+  name.autoComplete = 'nickname'; label.append(name);
+  const status = h('span', 'save-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  const retry = h('button', 'text save-retry', '다시 저장'); retry.type = 'button'; retry.hidden = true;
+  retry.addEventListener('click', () => draft.flush());
+  copy.append(heading, label, status, retry); form.append(avatar, copy, photo); pane.append(form);
+  let preview = draft.values.avatarUrl, avatarName = draft.values.displayName;
+  draft.onChange = () => {
+    if (!form.isConnected) return;
+    const dirty = draft.pending.size > 0 || draft.saving;
+    form.dataset.dirty = String(dirty);
+    if (!draft.pending.has('displayName') && document.activeElement !== name) name.value = draft.values.displayName;
+    heading.textContent = draft.values.displayName;
+    if (preview !== draft.values.avatarUrl || !preview && avatarName !== draft.values.displayName) { preview = draft.values.avatarUrl; avatarName = draft.values.displayName; avatar.querySelector('.face').replaceWith(face({ displayName: draft.values.displayName, avatarUrl: preview })); }
+    status.textContent = draft.error || (dirty ? '저장 중…' : draft.saved ? '저장됨' : '변경하면 자동 저장');
+    status.classList.toggle('error', Boolean(draft.error)); retry.hidden = !draft.error || !name.value.trim();
+  };
+  name.addEventListener('input', () => draft.set('displayName', name.value));
+  name.addEventListener('blur', () => draft.flush());
+  form.addEventListener('submit', event => { event.preventDefault(); draft.flush(); });
+  photo.addEventListener('change', async () => {
+    const file = photo.files[0]; if (!file) return;
+    const selection = draft.photoSelection = (draft.photoSelection || 0) + 1;
+    status.textContent = '사진 저장 중…';
+    try {
+      if (file.size > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error('5MB 이하 JPG, PNG, WebP 이미지를 선택해 주세요.');
+      const image = await createImageBitmap(file), size = Math.min(image.width, image.height);
+      const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 256;
+      canvas.getContext('2d').drawImage(image, (image.width - size) / 2, (image.height - size) / 2, size, size, 0, 0, 256, 256);
+      image.close();
+      if (draft.photoSelection === selection && profileContext(user.id) === context) await draft.set('avatarUrl', canvas.toDataURL('image/webp', .85), true);
+    } catch (error) { draft.error = error.message; draft.notify(); }
+  });
+  draft.notify(); return form;
 }
 async function profilePane(pane, revision) {
   if (!state.self) return connectForm(pane);
@@ -307,41 +403,23 @@ async function profilePane(pane, revision) {
   const activityText = value => value.lastActiveAt ? `최근 활동 ${relativeTime(value.lastActiveAt)}` : value.shareLastActive ? '활동 기록 없음' : '최근 활동 비공개';
   const activity = h('p', 'muted', activityText(user)); info.append(heading, activity);
   head.append(face(user), info); pane.append(head);
-  let editor, nameInput;
-  if (own) {
-    const form = h('form', 'card'); form.append(h('h3', '', '나의 프로필'));
-    const name = field(form, '이름', { value: user.displayName, maxLength: 30, required: true });
-    editor = form; nameInput = name;
-    const photo = field(form, '프로필 사진', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
-    const save = button('프로필 저장', null, 'secondary'); save.type = 'submit'; const actions = h('div', 'actions'); actions.append(save); form.append(actions);
-    form.addEventListener('submit', event => { event.preventDefault(); task(async () => {
-      const body = { displayName: name.value };
-      if (photo.files[0]) {
-        const file = photo.files[0];
-        if (file.size > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error('5MB 이하 JPG, PNG, WebP 이미지를 선택해 주세요.');
-        const image = await createImageBitmap(file); const size = Math.min(image.width, image.height);
-        const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 256;
-        canvas.getContext('2d').drawImage(image, (image.width - size) / 2, (image.height - size) / 2, size, size, 0, 0, 256, 256);
-        image.close(); body.avatarUrl = canvas.toDataURL('image/webp', .85);
-      }
-      await api('/v1/me', 'PATCH', body); form.dataset.dirty = 'false'; notice('프로필을 저장했어요.');
-    }, save); }); pane.append(form);
+  if (!own && (state.following?.active && state.following.userId === userId || state.connected && state.room && user.online && user.playback?.track && state.controls?.sync && state.controls.platform === platformOfUrl(user.playback.track.sourceUrl))) {
+    const active = state.following?.active && state.following.userId === userId;
+    info.append(button(active ? '동기화 중지' : '동기화', () => request(active ? 'STOP_FOLLOW' : 'START_FOLLOW', { userId, roomId: state.room.id }), 'secondary'));
   }
-  const history = card('추천 이력');
-  const filters = h('div', 'filter');
-  for (const [value, label] of [['all', '전체'], ['track', '곡'], ['album', '앨범']]) filters.append(button(label, () => {
-    historyType = value;
-    [...filters.children].forEach((item, index) => item.classList.toggle('active', ['all', 'track', 'album'][index] === value));
-    return showHistory();
-  }, value === historyType ? 'active' : '', false));
-  history.append(filters);
-  const contents = h('div'); history.append(contents);
-  pane.append(history);
+  let editor;
+  if (own) {
+    head.remove();
+    editor = profileEditor(pane, user, context);
+  } else {
+    const history = recommendationHistory(pane, userId, current, '추천 이력');
+    await history.reload();
+  }
   let received, receivedContents, receivedMore, receivedTimer, receivedBusy = false;
   let receivedItems = [], receivedCursor = null, receivedVersion = -1;
-  const reactionGlyphs = { heart: '❤️', exclamation: '❗', firework: '🎉', victory: '✌️', laugh: '😄' };
+  const reactionGlyphs = { heart: '❤️', exclamation: '❗', firework: '🎉', thumbsup: '👍', victory: '✌️', laugh: '😄' };
   if (own) {
-    received = card('받은 반응'); received.classList.add('received-reactions');
+    received = card('받은 반응'); received.classList.add('received-reactions', 'flat-section');
     receivedContents = h('div'); receivedMore = button('이전 반응 더 보기', () => showReceived(true), 'secondary', false); receivedMore.hidden = true;
     received.append(receivedContents, receivedMore); pane.append(received);
   }
@@ -397,51 +475,27 @@ async function profilePane(pane, revision) {
     if (receivedTimer || receivedBusy) return;
     receivedTimer = setTimeout(() => { receivedTimer = null; if (current()) showReceived(); }, 1500);
   }
-  let historyRevision = 0;
-  async function showHistory(force = false) {
-    const historyRequest = ++historyRevision;
-    contents.replaceChildren(h('p', 'empty', '추천 이력을 불러오고 있어요.'));
-    try {
-      const profile = await loadProfile(userId, force);
-      if (!current() || !contents.isConnected || historyRequest !== historyRevision) return;
-      contents.replaceChildren();
-      const items = profile.history.filter(item => historyType === 'all' || item.item.type === historyType);
-      if (!items.length) contents.append(h('p', 'empty', '아직 추천한 음악이 없어요.'));
-      for (const entry of items) {
-        const link = h('a', 'history-row'); link.href = entry.item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer';
-        const copy = h('div', 'music-copy'); copy.append(h('strong', '', entry.item.title), h('small', '', entry.item.artist));
-        const time = h('time', '', relativeTime(entry.createdAt)); time.title = new Date(entry.createdAt).toLocaleString(); link.append(artwork(entry.item), copy, time); contents.append(link);
-      }
-    } catch (error) {
-      if (!current() || !contents.isConnected || historyRequest !== historyRevision) return;
-      contents.replaceChildren(h('p', 'empty', `추천 이력을 불러오지 못했어요. ${error.message}`),
-        button('추천 이력 다시 불러오기', () => showHistory(true), 'secondary', false));
-    }
-  }
   if (own) {
-    let avatar = user.avatarUrl, recommendation = user.recommendation?.id;
-    profileView = { context, form: editor, reloadHistory: () => showHistory(), update() {
+    profileView = { context, form: editor, reloadHistory() {}, update() {
       if (!current()) return;
-      const latest = state.self;
-      heading.textContent = latest.displayName; activity.textContent = activityText(latest);
-      if (latest.avatarUrl !== avatar) { avatar = latest.avatarUrl; head.firstElementChild.replaceWith(face(latest)); }
-      if (editor.dataset.dirty !== 'true' && document.activeElement !== nameInput) nameInput.value = latest.displayName;
-      if (latest.recommendation?.id !== recommendation) { recommendation = latest.recommendation?.id; showHistory(); }
-      if ((latest.receivedReactionVersion || 0) !== receivedVersion) scheduleReceived();
+      profileDraft?.sync({ displayName: state.self.displayName, avatarUrl: state.self.avatarUrl || '' });
+      if ((state.self?.receivedReactionVersion || 0) !== receivedVersion) scheduleReceived();
     } };
+    await showReceived();
   }
-  await Promise.all([showHistory(), own ? showReceived() : Promise.resolve()]);
 }
+
 function settingsPane(pane) {
-  const display = card('화면 표시');
+  const display = card('화면 표시'); display.classList.add('flat-section', 'settings-section');
   toggle(display, '오버레이 표시', '브라우저 우하단에서 친구들의 음악을 봐요.', state.settings.overlayEnabled, value => request('UPDATE_SETTINGS', { patch: { overlayEnabled: value } }));
   toggle(display, '오프라인 사용자 숨기기', '오프라인인 친구는 회색으로 남기지 않고 숨겨요.', state.settings.hideOfflineUsers, value => request('UPDATE_SETTINGS', { patch: { hideOfflineUsers: value } }));
   pane.append(display);
   const floating = card('다른 앱 위에 표시');
-  floating.append(h('p', 'muted', 'Chrome이 뒤에 있어도 작은 음악 창을 다른 앱 위에 띄워요. 연결 화면에서 열기 버튼을 누른 뒤 창을 우하단으로 옮겨 주세요.'),
+  floating.className = 'setting-action';
+  floating.append(
     button('항상 위 창 설정', () => request('OPEN_FLOATING'), 'secondary', false));
-  pane.append(floating);
-  const music = card('곡명 언어');
+  display.append(floating);
+  const music = h('div', 'setting-field');
   const label = h('label', 'field'); label.append(h('span', '', '내 곡명 공유 언어'));
   const language = h('select');
   for (const [value, text] of Object.entries(SONG_TITLE_LANGUAGES)) {
@@ -455,42 +509,44 @@ function settingsPane(pane) {
     catch (error) { language.value = state.settings.songTitleLanguage; throw error; }
     notice('내 곡명 공유 언어를 저장했어요.');
   }, language));
-  const help = h('p', 'muted', 'YouTube Music에서 듣는 곡을 이 언어로 가져와 친구들에게도 그대로 공유해요. 해당 언어의 제목이 없거나 불러오지 못하면 기존 곡명을 유지해요. 친구의 곡명은 그 친구가 선택한 언어로 보여요.');
+  const help = h('p', 'muted', 'YouTube Music에 적용돼요. 해당 언어 제목이 없으면 원래 제목을 사용해요.');
   help.id = 'song-title-language-help';
-  label.append(language); music.append(label, help); pane.append(music);
-  const sharing = card('음악과 활동 공유');
+  label.append(language); music.append(label, help); display.append(music);
+  const sharing = card('음악과 활동 공유'); sharing.classList.add('flat-section', 'settings-section');
   toggle(sharing, '내 재생 정보 공유', '같은 방 친구들에게 내가 듣는 음악을 보여줘요.', state.settings.sharePlayback, value => request('UPDATE_SETTINGS', { patch: { sharePlayback: value } }));
   toggle(sharing, '최근 활동 공개', '프로필에서 마지막 활동 시간을 보여줘요.', state.settings.shareLastActive, value => request('UPDATE_SETTINGS', { patch: { shareLastActive: value } })); pane.append(sharing);
-  const access = card('웹사이트 표시 권한'); access.append(h('p', 'muted', '음악 사이트 외의 웹페이지에서도 음악을 보려면 표시 권한을 허용해 주세요. Chrome 내부 페이지에는 표시되지 않아요.'));
+  const access = h('div', 'setting-action'); access.append(h('strong', '', '다른 웹사이트에도 표시'));
   access.append(button('웹사이트 표시 허용', async () => {
     const granted = await chrome.permissions.request({ origins: ['http://*/*', 'https://*/*'] });
     if (!granted) throw new Error('허용된 웹사이트에서만 표시할 수 있어요.');
     await request('REFRESH_PERMISSION'); notice('일반 웹페이지에서도 표시해요.');
-  }, 'secondary')); pane.append(access);
-  const form = h('form', 'card'); form.append(h('h3', '', '표시하지 않을 사이트'));
+  }, 'secondary')); display.append(access);
+  const advanced = h('details', 'advanced-settings'); advanced.open = advancedSettingsExpanded; advanced.addEventListener('toggle', () => { if (advanced.isConnected) advancedSettingsExpanded = advanced.open; }); advanced.append(h('summary', '', '고급 설정')); pane.append(advanced);
+  const form = h('form', 'card flat-section'); form.append(h('h3', '', '표시하지 않을 사이트'));
   const sites = field(form, '사이트 주소를 한 줄에 하나씩 입력하세요', { multiline: true, value: state.settings.hiddenSites.join('\n'), rows: 3, placeholder: 'example.com' });
   const save = button('저장', null, 'secondary'); save.type = 'submit'; const actions = h('div', 'actions'); actions.append(save); form.append(actions);
-  form.addEventListener('submit', event => { event.preventDefault(); task(async () => { await request('UPDATE_SETTINGS', { patch: { hiddenSites: sites.value.split('\n').map(value => value.trim()).filter(Boolean) } }); form.dataset.dirty = 'false'; notice('표시 설정을 저장했어요.'); }, save); }); pane.append(form);
-  const connection = card('공유 서버'); connection.append(h('p', 'muted', state.settings.serverUrl));
+  form.addEventListener('submit', event => { event.preventDefault(); task(async () => { await request('UPDATE_SETTINGS', { patch: { hiddenSites: sites.value.split('\n').map(value => value.trim()).filter(Boolean) } }); form.dataset.dirty = 'false'; notice('저장했어요.'); }, save); }); advanced.append(form);
+  const connection = card('공유 서버'); connection.classList.add('flat-section'); connection.append(h('p', 'muted', state.settings.serverUrl));
   for (const [name, url] of [['YouTube Music', 'https://music.youtube.com/'], ['Spotify', 'https://open.spotify.com/'], ['Apple Music', 'https://music.apple.com/']]) connection.append(button(`${name} 열기`, () => chrome.tabs.create({ url }), 'text'));
   if (!state.self) connectForm(pane);
   else {
     if (state.settings.serverUrl !== DEFAULT_SETTINGS.serverUrl) connection.append(button('공용 서버로 연결', () => { pane.replaceChildren(); connectForm(pane, DEFAULT_SETTINGS.serverUrl); }, 'secondary', false));
     connection.append(button('다른 서버에 연결', () => { pane.replaceChildren(); connectForm(pane); }, 'text', false));
   }
-  pane.append(connection);
+  advanced.append(connection);
 }
 async function renderPane() {
   const revision = ++renderRevision;
   profileView = null;
-  const pane = document.querySelector('#pane'); pane.replaceChildren();
+  const pane = document.querySelector('#pane'); pane.replaceChildren(); pane.dataset.pane = tab;
   try {
     if (tab === 'profile') await profilePane(pane, revision);
-    else if (tab === 'recommend') recommendPane(pane);
+    else if (tab === 'recommend') await recommendPane(pane);
     else if (tab === 'settings') settingsPane(pane);
     else roomPane(pane);
   } catch (error) { if (revision === renderRevision) pane.append(h('p', 'empty', error.message)); }
 }
+window.addEventListener('pagehide', () => { profileDraft?.flush(); });
 setup();
 refresh().catch(error => notice(error.message, true));
 chrome.runtime.onMessage.addListener(message => { if (message.type === 'APP_STATE_CHANGED') refresh().catch(() => {}); });

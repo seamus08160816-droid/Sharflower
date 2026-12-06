@@ -1,6 +1,6 @@
 import { activeRoomExpression } from './rooms.js';
 // Shared by the local WebSocket server and the hosted polling server.
-export const REACTION_EMOJIS = Object.freeze({ heart: '❤️', exclamation: '❗', firework: '🎉', victory: '✌️', laugh: '😄' });
+export const REACTION_EMOJIS = Object.freeze({ heart: '❤️', exclamation: '❗', firework: '🎉', thumbsup: '👍', victory: '✌️', laugh: '😄' });
 const reactionFail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 export const reactionEvent = row => ({ id: row.id, sequence: row.seq, roomId: row.room_id,
   sender: { id: row.sender_id, displayName: row.sender_name }, recipientId: row.recipient_id,

@@ -35,6 +35,8 @@ test('real toolbar popup confirms ownership transfer in the page without native 
     if (method === 'Page.javascriptDialogOpening') { nativeDialogs++; popup.send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {}); }
   });
   await popup.send('Page.enable');
+  await expect.poll(() => popup.evaluate('Boolean(document.querySelector(".room-management"))')).toBe(true);
+  await popup.evaluate('document.querySelector(".room-management").open = true');
   await expect.poll(() => popup.evaluate(`Boolean(document.querySelector('select[aria-label="새 방장"]'))`)).toBe(true);
   await expect.poll(() => popup.evaluate(`Boolean(document.querySelector('select[aria-label="새 방장"] option[value="${friend.state.self.id}"]'))`), { timeout: 15_000 }).toBe(true);
   await popup.evaluate(`window.transferRequests = 0; const nativeMessage = chrome.runtime.sendMessage.bind(chrome.runtime); chrome.runtime.sendMessage = (message, ...args) => { if (message.type === 'API' && message.path === '/v1/rooms/transfer') transferRequests++; return nativeMessage(message, ...args); }; window.confirmCalls = 0; window.confirmResult = null; const nativeConfirm = window.confirm.bind(window); window.confirm = (...args) => { confirmCalls++; confirmResult = nativeConfirm(...args); return confirmResult; };`);

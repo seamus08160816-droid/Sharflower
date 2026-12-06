@@ -56,6 +56,7 @@
         "https://music.youtube.com/*"
       ],
       "js": [
+        "source-controls.js",
         "music-source.js",
         "overlay.js"
       ],
@@ -80,6 +81,7 @@
       ],
       "js": [
         "spotify-track.js",
+        "source-controls.js",
         "web-music-source.js",
         "overlay.js"
       ],

@@ -1,8 +1,7 @@
 (() => {
   if (globalThis.__sharflowerSource) return;
   globalThis.__sharflowerSource = true;
-  let metadata = null; let sequence = 0; let pending; let media; let lastState = ''; let commandBusy = false;
-  const commands = new Set();
+  let metadata = null; let sequence = 0; let pending; let media; let lastState = '';
   const bar = () => document.querySelector('ytmusic-player-bar');
   function buttons() {
     const root = bar();
@@ -25,7 +24,7 @@
     const track = title && /^[\w-]{11}$/.test(id || '') && !ad ? { type: 'track', title, artist,
       sourceUrl: `https://music.youtube.com/watch?v=${id}`, coverUrl: cover } : null;
     const state = !video || ad ? 'unknown' : video.ended ? 'stopped' : video.paused ? 'paused' : video.readyState < 3 ? 'unknown' : track ? 'playing' : 'unknown';
-    return { track, state, capabilities: { play: usable(controls.play), previous: usable(controls.previous), next: usable(controls.next) } };
+    return { track, state, capabilities: { sync: Boolean(metadata?.canSync && track && state !== 'unknown'), play: usable(controls.play), previous: usable(controls.previous), next: usable(controls.next) } };
   }
   async function report(force = false) {
     const data = read(); const encoded = JSON.stringify(data);
@@ -46,44 +45,21 @@
     try {
       if (typeof event.detail !== 'string' || event.detail.length > 4096) return;
       const value = JSON.parse(event.detail);
-      metadata = value && /^[\w-]{11}$/.test(value.id) ? { id: value.id, title: String(value.title || '').slice(0, 200), artist: String(value.artist || '').slice(0, 200) } : null;
+      metadata = value && /^[\w-]{11}$/.test(value.id) ? { id: value.id, title: String(value.title || '').slice(0, 200), artist: String(value.artist || '').slice(0, 200), canSync: value.canSync === true } : null;
       schedule();
     } catch { /* Invalid page metadata is ignored. */ }
   });
   new MutationObserver(() => { attachMedia(); schedule(); }).observe(document.documentElement, { childList: true, subtree: true });
   setInterval(() => { attachMedia(); report(true); }, 15_000);
   attachMedia(); report(true);
+  const control = SharflowerSourceControls({ read, buttons, usable, position: () => document.querySelector('video, audio')?.currentTime || 0, report });
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.type === 'SOURCE_REFRESH') {
-      report(true).then(() => respond({ ok: true }));
+      report(true).catch(() => {}); respond({ ok: true });
       return true;
     }
     if (message.type !== 'SOURCE_CONTROL') return;
-    (async () => {
-      if (commandBusy || commands.has(message.commandId)) throw new Error('이전 명령을 처리하고 있습니다.');
-      const current = read();
-      const originalPosition = document.querySelector('video, audio')?.currentTime || 0;
-      if (message.expectedUrl && current.track?.sourceUrl !== message.expectedUrl) throw new Error('곡이 변경되었습니다. 다시 눌러 주세요.');
-      if (!['previous', 'next', 'play', 'pause'].includes(message.action)) throw new Error('지원하지 않는 제어입니다.');
-      const button = buttons()[['play', 'pause'].includes(message.action) ? 'play' : message.action];
-      if (!usable(button)) throw new Error('현재 사용할 수 없는 기능입니다.');
-      commands.add(message.commandId); if (commands.size > 100) commands.delete(commands.values().next().value);
-      commandBusy = true;
-      try {
-        const already = message.action === 'play' && current.state === 'playing' || message.action === 'pause' && current.state === 'paused';
-        if (!already) button.click();
-        const until = Date.now() + 2400;
-        while (Date.now() < until) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-          const next = read();
-          const restarted = message.action === 'previous' && originalPosition > 1 &&
-            (document.querySelector('video, audio')?.currentTime || 0) < originalPosition - .5;
-          const success = message.action === 'play' ? next.state === 'playing' : message.action === 'pause' ? next.state === 'paused' : restarted || next.track?.sourceUrl && next.track.sourceUrl !== current.track?.sourceUrl;
-          if (success) { await report(true); return { ok: true }; }
-        }
-        await report(true); throw new Error('원본 플레이어에서 상태를 확인해 주세요.');
-      } finally { commandBusy = false; }
-    })().then(respond).catch(error => respond({ ok: false, error: error.message }));
+    control(message).then(respond);
     return true;
   });
 })();

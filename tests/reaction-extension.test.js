@@ -48,10 +48,10 @@ test('native Chrome: friend emoji picker, repeated room-wide floating effects, p
   const picker = root.getByRole('dialog', { name: '곡에 반응 보내기' });
   await expect(picker).toBeVisible();
   assert.equal(a.context.pages().length, tabsBefore, 'friend avatar opens a picker without a profile tab');
-  assert.deepEqual(await picker.locator('.emoji-choice').allTextContents(), ['❤️', '❗', '🎉', '✌️', '😄']);
+  assert.deepEqual(await picker.locator('.emoji-choice').allTextContents(), ['❤️', '❗', '🎉', '👍', '😄']);
   // Native browser clicks deliberately overlap network requests; all must survive.
   for (let i = 0; i < 8; i++) await picker.getByRole('button', { name: '하트 반응 보내기', exact: true }).click({ force: true });
-  await picker.getByRole('button', { name: '브이 반응 보내기', exact: true }).click({ force: true });
+  await picker.getByRole('button', { name: '따봉 반응 보내기', exact: true }).click({ force: true });
   await expect(picker).toBeVisible();
   await expect.poll(() => a.music.evaluate(() => reactionIds.length)).toBe(9);
   await expect.poll(() => b.music.evaluate(() => reactionIds.length)).toBe(9);
@@ -59,7 +59,7 @@ test('native Chrome: friend emoji picker, repeated room-wide floating effects, p
   assert.equal(new Set(senderIds).size, 9, 'HTTP acknowledgement and WebSocket event are deduplicated');
   assert.deepEqual(new Set(senderIds), new Set(recipientIds), 'the same events reach both users');
   await expect(b.settings.locator('.reaction-people')).toContainText('❤️ 반응 보내는 친구 · 8회');
-  await expect(b.settings.locator('.reaction-people')).toContainText('✌️ 반응 보내는 친구 · 1회');
+  await expect(b.settings.locator('.reaction-people')).toContainText('👍 반응 보내는 친구 · 1회');
   await expect(b.settings.locator('.reaction-history-group .music-copy')).toContainText('첫 번째 곡');
   await expect(b.settings.getByLabel('이름', { exact: true })).toHaveValue('저장하지 않은 이름');
   assert.equal(await input.evaluate(node => node.isConnected && node.files.length === 1), true, 'received reactions preserve the photo input node and selection');

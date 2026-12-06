@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 const source = readFileSync(new URL('../extension/web-music-source.js', import.meta.url), 'utf8');
+const sourceControls = readFileSync(new URL('../extension/source-controls.js', import.meta.url), 'utf8');
 const spotifyTrack = readFileSync(new URL('../extension/spotify-track.js', import.meta.url), 'utf8');
 
 test('Spotify web source canonicalizes current song, reports playback and confirms native pause', async () => {
@@ -20,7 +21,7 @@ test('Spotify web source canonicalizes current song, reports playback and confir
     } },
     chrome: { runtime: { async sendMessage(value) { reports.push(value); }, onMessage: { addListener(value) { listeners.push(value); } } } }
   };
-  const sandbox = vm.createContext(context); vm.runInContext(spotifyTrack, sandbox); vm.runInContext(source, sandbox);
+  const sandbox = vm.createContext(context); vm.runInContext(spotifyTrack, sandbox); vm.runInContext(sourceControls, sandbox); vm.runInContext(source, sandbox);
   assert.equal(reports[0].data.track.sourceUrl, 'https://open.spotify.com/track/4iV5W9uYEdYUVa79Axb7Rh');
   assert.equal(reports[0].data.track.platform, 'spotify'); assert.equal(reports[0].data.state, 'playing'); assert.equal(reports[0].data.capabilities.queue, true);
   const response = await new Promise(resolve => listeners[0]({ type: 'SOURCE_CONTROL', action: 'pause', commandId: 'pause-1', expectedUrl: reports[0].data.track.sourceUrl }, {}, resolve));
@@ -48,7 +49,7 @@ test('Spotify resolves album-linked current titles from the now-playing track UR
     }, querySelectorAll: selector => selector.includes('view') ? [] : [uri] },
     chrome: { runtime: { async sendMessage(message) { reports.push(message); }, onMessage: { addListener(listener) { listeners.push(listener); } } } }
   };
-  const sandbox = vm.createContext(context); vm.runInContext(spotifyTrack, sandbox); vm.runInContext(source, sandbox);
+  const sandbox = vm.createContext(context); vm.runInContext(spotifyTrack, sandbox); vm.runInContext(sourceControls, sandbox); vm.runInContext(source, sandbox);
   assert.equal(reports[0].data.track.sourceUrl, `https://open.spotify.com/track/${id}`);
   assert.equal(reports[0].data.track.title, 'Square (2017)');
   assert.equal(reports[0].data.track.artist, '백예린');
@@ -62,7 +63,7 @@ test('Spotify resolves album-linked current titles from the now-playing track UR
 
 test('Apple Music page bridge exports only track metadata and the source uses MusicKit playback state', async () => {
   const reports = [], events = new Map(), interval = [];
-  const player = { isAuthorized: true, isPlaying: true, musicUserToken: 'SHOULD_NEVER_BE_SENT', playNext() {}, nowPlayingItem: { id: '987654321', attributes: { name: 'Apple title', artistName: 'Artist', playParams: { id: '987654321' }, artwork: { url: 'https://is1-ssl.mzstatic.com/image/{w}x{h}{c}.{f}' } } } };
+  const player = { isAuthorized: true, isPlaying: true, currentPlaybackTime: 12.5, musicUserToken: 'SHOULD_NEVER_BE_SENT', playNext() {}, nowPlayingItem: { id: '987654321', attributes: { name: 'Apple title', artistName: 'Artist', playParams: { id: '987654321' }, artwork: { url: 'https://is1-ssl.mzstatic.com/image/{w}x{h}{c}.{f}' } } } };
   const document = { documentElement: {}, querySelector: selector => selector === 'audio, video' ? { paused: true, ended: false, readyState: 4 } : null,
     addEventListener(type, listener) { events.set(type, listener); }, dispatchEvent(event) { events.get(event.type)?.(event); } };
   const context = { location: { hostname: 'music.apple.com', pathname: '/kr/browse' }, URL, setTimeout, clearTimeout, setInterval(fn) { interval.push(fn); }, MutationObserver: class { observe() {} },
@@ -70,7 +71,7 @@ test('Apple Music page bridge exports only track metadata and the source uses Mu
     chrome: { runtime: { async sendMessage(value) { reports.push(value); }, onMessage: { addListener(fn) { context.listener = fn; } } } }
   };
   const sandbox = vm.createContext(context);
-  vm.runInContext(source, sandbox);
+  vm.runInContext(sourceControls, sandbox); vm.runInContext(source, sandbox);
   vm.runInContext(readFileSync(new URL('../extension/web-music-bridge.js', import.meta.url), 'utf8'), sandbox);
   interval.at(-1)();
   await new Promise(resolve => context.listener({ type: 'SOURCE_REFRESH' }, {}, resolve));
@@ -79,6 +80,7 @@ test('Apple Music page bridge exports only track metadata and the source uses Mu
   assert.equal(value.track.coverUrl, 'https://is1-ssl.mzstatic.com/image/300x300bb.jpg');
   assert.equal(value.state, 'playing', 'MusicKit is authoritative even if an unused media element is paused');
   assert.equal(value.capabilities.queue, true);
+  assert.equal(value.position, undefined, 'playhead position is kept inside the source adapter rather than shared with the room');
   assert.equal(JSON.stringify(reports).includes('SHOULD_NEVER_BE_SENT'), false);
 });
 

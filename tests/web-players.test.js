@@ -19,8 +19,9 @@ for(const row of document.querySelectorAll('[data-testid=tracklist-row]'))row.qu
 document.querySelector('[data-testid=control-button-playpause]').onclick=e=>{fixture.isPlaying=!fixture.isPlaying;e.currentTarget.setAttribute('aria-label',fixture.isPlaying?'일시 정지하기':'재생하기');};
 </script>`;
 const appleFixture = `<!doctype html><title>Apple Music adapter fixture</title><div class="lcd"><a href="/us/song/123456789">Apple current</a><img src="https://is1-ssl.mzstatic.com/image/fixture.jpg"></div><amp-playback-controls-play><button class="playback-play__play" aria-hidden="true">Play</button><button class="playback-play__pause">Pause</button></amp-playback-controls-play><div class="previous" data-testid="playback-control-item-skip"><button>Previous</button></div><div class="next" data-testid="playback-control-item-skip"><button>Next</button></div>
-<script>window.fixture={queue:['123456789'],isPlaying:true,calls:[]};
-const player={isAuthorized:true,get isPlaying(){return fixture.isPlaying},nowPlayingItem:{id:'123456789',attributes:{name:'Apple current',artistName:'Artist',playParams:{id:'123456789'}}},async playNext(value){fixture.calls.push(value);fixture.queue.splice(1,0,value.song||value.album);}};
+<script>window.fixture={queue:['123456789'],isPlaying:true,position:20,calls:[],controls:[]};
+const player={isAuthorized:true,get isPlaying(){return fixture.isPlaying},get currentPlaybackTime(){return fixture.position},nowPlayingItem:{id:'123456789',attributes:{name:'Apple current',artistName:'Artist',playParams:{id:'123456789'}}},async playNext(value){fixture.calls.push(value);fixture.queue.splice(1,0,value.song||value.album);}};
+document.querySelector('.previous button').onclick=()=>{fixture.controls.push('previous');fixture.position=0;};
 window.MusicKit={getInstance:()=>player};for(const button of document.querySelectorAll('amp-playback-controls-play button'))button.onclick=()=>{fixture.isPlaying=!fixture.isPlaying;document.querySelector('.playback-play__play').setAttribute('aria-hidden',String(fixture.isPlaying));document.querySelector('.playback-play__pause').setAttribute('aria-hidden',String(!fixture.isPlaying));};</script>`;
 
 test('web-player adapters share platform labels and queue only within the current platform', { timeout: 60_000 }, async t => {
@@ -86,4 +87,13 @@ test('web-player adapters share platform labels and queue only within the curren
   await expect.poll(() => apple.evaluate(() => fixture.queue[1])).toBe('987654321');
   assert.equal(await apple.evaluate(() => fixture.isPlaying), true);
   assert.equal(await apple.evaluate(() => fixture.queue[0]), '123456789');
+  const ownApple = apple.locator(`#sharflower-root [data-user-id="${room.self.id}"]`);
+  await ownApple.getByRole('button', { name: '이전 곡', exact: true }).click();
+  await expect.poll(() => apple.evaluate(() => fixture.position)).toBe(0);
+  await expect(ownApple.getByRole('button', { name: '이전 곡', exact: true })).toHaveAttribute('aria-busy', 'false');
+  assert.equal(await apple.evaluate(() => fixture.controls.length), 1, 'restarting the same Apple Music song is confirmed once');
+  await ownApple.locator('.control').nth(1).click({ clickCount: 2 });
+  await expect(ownApple.locator('.control').nth(1)).toHaveAttribute('aria-busy', 'false');
+  assert.equal(await apple.evaluate(() => fixture.isPlaying), true, 'pause/play after previous remains responsive');
+
 });

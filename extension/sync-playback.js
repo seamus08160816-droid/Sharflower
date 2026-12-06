@@ -1,0 +1,104 @@
+// Serialized into the existing player's MAIN world. No service credentials are read.
+export async function syncPlaybackInPage({ platform, id, state, token, title = '', artist = '' }) {
+  const hosts = { 'youtube-music': 'music.youtube.com', spotify: 'open.spotify.com', 'apple-music': 'music.apple.com' };
+  const validId = platform === 'youtube-music' ? /^[\w-]{11}$/ : platform === 'spotify' ? /^[A-Za-z0-9]{22}$/ : /^\d{1,20}$/;
+  if (location.protocol !== 'https:' || location.hostname !== hosts[platform] || !validId.test(id) || !['playing', 'paused'].includes(state) || !/^[\w:-]{8,160}$/.test(token || '')) return { ok: false, error: '동기화할 음악과 플랫폼을 확인해 주세요.' };
+  if (window.__sharflowerFollowBusy || window.__sharflowerQueueBusy || window.__sharflowerWebQueueBusy) return { ok: false, error: '플레이어의 다른 작업이 끝난 뒤 동기화를 다시 시작해 주세요.' };
+  const lease = { token, until: performance.now() + 10_000 };
+  window.__sharflowerFollow = lease; window.__sharflowerFollowBusy = token;
+  let timer, search, oldQuery, query;
+  const active = () => window.__sharflowerFollow === lease && performance.now() < lease.until;
+  const check = () => { if (!active()) throw new Error('동기화가 중지되었어요.'); };
+  const wait = async read => {
+    while (active()) { const value = read(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 100)); }
+    check();
+  };
+  const itemId = item => String(item?.attributes?.playParams?.catalogId || item?.attributes?.playParams?.id || item?.playParams?.catalogId || item?.playParams?.id || item?.id || '');
+  const spotify = () => {
+    const track = globalThis.SharflowerSpotifyTrack?.();
+    const label = document.querySelector('[data-testid="control-button-playpause"]')?.getAttribute('aria-label') || '';
+    let current;
+    try { current = new URL(track?.sourceUrl).pathname.split('/').at(-1); } catch {}
+    return { id: current, state: /pause|일시\s*정지|一時停止/i.test(label) ? 'playing' : /play|재생|再生/i.test(label) ? 'paused' : 'unknown' };
+  };
+  const work = async () => {
+    check();
+    if (platform === 'youtube-music') {
+      const player = document.querySelector('#movie_player');
+      if (!player || !['loadVideoById', 'playVideo', 'pauseVideo'].every(key => typeof player[key] === 'function')) throw new Error('YouTube Music 탭을 새로고침하고 다시 동기화해 주세요.');
+      const current = () => player.getVideoData?.()?.video_id;
+      if (state === 'paused' && current() !== id) { player.pauseVideo(); await wait(() => player.getPlayerState?.() === 2 || document.querySelector('video, audio')?.paused); return { ok: true, waiting: true }; }
+      if (current() !== id) player.loadVideoById(id);
+      else if (state === 'playing') player.playVideo(); else player.pauseVideo();
+      await wait(() => {
+        const media = document.querySelector('video, audio'), value = player.getPlayerState?.();
+        return current() === id && (state === 'playing' ? value === 1 || value === undefined && media && !media.paused : value === 2 || value === 5 || value === undefined && media?.paused);
+      });
+      return { ok: true };
+    }
+    if (platform === 'apple-music') {
+      const player = window.MusicKit?.getInstance?.();
+      if (!player || player.isAuthorized === false || !['setQueue', 'play', 'pause'].every(key => typeof player[key] === 'function')) throw new Error('Apple Music 웹 플레이어에서 로그인하고 다시 동기화해 주세요.');
+      if (state === 'paused' && itemId(player.nowPlayingItem) !== id) { await player.pause(); check(); await wait(() => !player.isPlaying); return { ok: true, waiting: true }; }
+      const changed = itemId(player.nowPlayingItem) !== id;
+      if (changed) { await player.setQueue({ song: id }); check(); }
+      if (state === 'playing' && (changed || !player.isPlaying)) await player.play();
+      else if (state === 'paused' && player.isPlaying) await player.pause();
+      check(); await wait(() => itemId(player.nowPlayingItem) === id && Boolean(player.isPlaying) === (state === 'playing'));
+      return { ok: true };
+    }
+    const toggle = async desired => {
+      if (spotify().state !== desired) {
+        const button = document.querySelector('[data-testid="control-button-playpause"]');
+        if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') throw new Error('Spotify 재생 버튼에 연결할 수 없어요.');
+        check(); button.click();
+      }
+      await wait(() => spotify().state === desired);
+    };
+    if (state === 'paused' && spotify().id !== id) { await toggle('paused'); return { ok: true, waiting: true }; }
+    if (spotify().id !== id) {
+      const targetRow = () => {
+        for (const anchor of document.querySelectorAll('a[href*="/track/"]')) {
+          try {
+            const url = new URL(anchor.href);
+            if (url.origin !== location.origin || !url.pathname.match(new RegExp(`^/(?:intl-[a-z]{2}/)?track/${id}/?$`)) || anchor.closest('[data-testid="now-playing-widget"], [data-testid="now-playing-bar"], footer')) continue;
+            const row = anchor.closest('[data-testid="tracklist-row"], [role="row"]'); if (row) return row;
+          } catch {}
+        }
+        return null;
+      };
+      let row = targetRow();
+      if (!row) {
+        search = document.querySelector('[data-testid="search-input"], input[role="searchbox"]');
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (!search || !set) throw new Error('Spotify 검색창을 연 뒤 다시 동기화해 주세요.');
+        oldQuery = search.value; query = `${title} ${artist}`.trim().slice(0, 400);
+        if (!query) throw new Error('동기화할 곡 제목을 확인할 수 없어요.');
+        set.call(search, query); search.dispatchEvent(new Event('input', { bubbles: true }));
+        row = await wait(targetRow);
+      }
+      check();
+      const play = row.querySelector('button[data-testid="play-button"], button[aria-label^="Play "], button[aria-label^="재생"], button[aria-label^="再生"]');
+      if (play && !play.disabled) play.click();
+      else row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+      await wait(() => spotify().id === id && spotify().state === 'playing');
+    }
+    await toggle(state); return { ok: true };
+  };
+  try {
+    return await Promise.race([work(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('플레이어 응답이 늦어 동기화를 중지했어요.')), 10_000); })]);
+  } catch (error) { return { ok: false, cancelled: !active(), error: error.message || '동기화할 수 없어요.' }; }
+  finally {
+    clearTimeout(timer);
+    if (search?.isConnected && search.value === query && (!window.__sharflowerFollow || window.__sharflowerFollow === lease)) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search, oldQuery);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (window.__sharflowerFollowBusy === token) window.__sharflowerFollowBusy = null;
+    if (window.__sharflowerFollow === lease) window.__sharflowerFollow = null;
+  }
+}
+
+export function cancelPlaybackSyncInPage(token) {
+  if (window.__sharflowerFollow?.token === token) window.__sharflowerFollow = null;
+}

@@ -8,7 +8,7 @@
     members: [
       { id: 'minjun', displayName: '민준', avatarUrl: '', online: true, joinedAt: 1, playback: { state: 'playing', track: songs[0] }, recommendation: { id: 'r1', item: songs[1] } },
       { id: 'seoyeon', displayName: '서연', avatarUrl: '', online: true, joinedAt: 2, playback: { state: 'paused', track: songs[3] }, recommendation: null }
-    ], controls: { connected: true, play: true, previous: true, next: true }
+    ], controls: { connected: true, platform: 'youtube-music', sync: true, play: true, previous: true, next: true }
   };
   let songIndex = 2; let nextSongIndex = null; let noticeTimer;
   function activity(text) { const e = document.querySelector('#activity'); e.textContent = text; e.hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { e.hidden = true; }, 4000); }
@@ -16,6 +16,14 @@
     if (action === 'music') {
       const song = songs.find(song => song.sourceUrl === data.url); activity(`음악 페이지 열기 · ${song?.title || data.url}`);
     } else if (action === 'focus-source') activity('연결된 유튜브 뮤직 탭으로 이동 · 미리보기');
+    else if (action === 'recommend-current') {
+      state.self.recommendation = { id: crypto.randomUUID(), item: state.self.playback.track };
+      overlay.setState(state); activity(`현재 곡 추천 · ${state.self.playback.track.title}`);
+    } else if (action === 'start-follow') {
+      const friend = state.members.find(user => user.id === data.userId);
+      state.following = { active: true, userId: friend.id, displayName: friend.displayName, status: 'following' };
+      state.self.playback = { ...friend.playback }; overlay.setState(state);
+    } else if (action === 'stop-follow') { state.following = { active: false }; overlay.setState(state); }
     else if (action === 'queue-next') {
       const index = songs.findIndex(song => song.sourceUrl === data.url);
       if (index < 0) throw new Error('추가할 곡을 확인해 주세요.');
@@ -26,6 +34,7 @@
       activity(`${friend.displayName}의 곡에 반응을 보냈어요.`);
     } else if (action === 'profile') activity(`프로필 열기 · ${data.userId === 'me' ? '나' : data.userId === 'minjun' ? '민준' : '서연'}`);
     else if (action === 'control') {
+      state.following = { active: false };
       if (data.action === 'previous') songIndex = (songIndex + songs.length - 1) % songs.length;
       if (data.action === 'next') { songIndex = nextSongIndex ?? (songIndex + 1) % songs.length; nextSongIndex = null; }
       state.self.playback = { track: songs[songIndex], state: data.action === 'pause' ? 'paused' : 'playing' };

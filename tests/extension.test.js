@@ -56,7 +56,10 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
   await settings.getByText('서버 설정 (선택)', { exact: true }).click();
   await settings.getByLabel('공유 서버', { exact: true }).fill(base);
   await settings.getByRole('button', { name: '연결하기', exact: true }).click();
-  await settings.getByLabel('방 이름', { exact: true }).waitFor();
+  await settings.getByLabel('방 이름', { exact: true }).waitFor().catch(async error => {
+    const diagnostics = await settings.evaluate(() => ({ status: document.querySelector('#status')?.textContent, pane: document.querySelector('#pane')?.textContent }));
+    throw new Error(`${error.message}\nConnection diagnostics: ${JSON.stringify(diagnostics)}`);
+  });
   await settings.getByLabel('방 이름', { exact: true }).fill('실제 확장 프로그램 검증');
   await settings.getByRole('checkbox', { name: '비밀번호 사용' }).check();
   await settings.getByLabel('방 비밀번호', { exact: true }).fill('native-test-password');
@@ -76,7 +79,7 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
   const observer = await observerPage;
   const observerOwn = observer.locator(`#sharflower-root [data-user-id="${selfId}"]`);
   const tabCount = await settings.evaluate(async () => (await chrome.tabs.query({})).length);
-  for (const selector of ['.bubble', '.main-cover']) {
+  for (const selector of ['.main-cover']) {
     await observer.bringToFront();
     await observerOwn.locator(selector).click();
     await expect.poll(() => settings.evaluate(async id => (await chrome.tabs.get(id)).active, sourceTab.id)).toBe(true);
@@ -85,6 +88,11 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
     assert.equal(await music.evaluate(() => window.focusSourceMarker), marker, 'source document is never reloaded');
     assert.equal(await music.evaluate(() => fixture.paused), false, 'playback continues in the existing source');
   }
+  await observer.bringToFront();
+  await observerOwn.locator('.bubble').click();
+  await expect(observer.getByRole('dialog', { name: '내 곡 추천' }).getByRole('button', { name: '현재 곡 추천', exact: true })).toBeEnabled();
+  assert.equal(await settings.evaluate(async () => (await chrome.tabs.query({})).length), tabCount);
+  await observer.keyboard.press('Escape');
   await observer.close();
   await settings.bringToFront();
   const api = async (path, token, method = 'GET', body) => {
@@ -92,9 +100,8 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
     const data = await response.json(); assert.ok(response.ok, data.error); return data;
   };
   await settings.locator('.nav').getByRole('button', { name: '프로필', exact: true }).click();
-  await expect.poll(() => profileReads).toBeGreaterThan(0);
-  await settings.waitForTimeout(500);
-  assert.ok(profileReads <= 2, `Opening a profile must not create a request loop; received ${profileReads} reads`);
+  await expect(settings.getByRole('heading', { name: '내 프로필', exact: true })).toBeVisible();
+  assert.equal(profileReads, 0, 'editing your profile does not fetch recommendation history');
   await expect(settings.getByLabel('이름', { exact: true })).toBeVisible();
   await expect(settings.getByLabel('프로필 사진', { exact: true })).toBeVisible();
   await settings.getByLabel('이름', { exact: true }).fill('수정한 프로필');
@@ -102,7 +109,7 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
   await rpc({ type: 'UPDATE_SETTINGS', patch: { hideOfflineUsers: true } });
   await expect(settings.getByLabel('이름', { exact: true })).toHaveValue('수정한 프로필');
   assert.equal(await settings.getByLabel('프로필 사진', { exact: true }).evaluate(input => input.files.length), 1);
-  await settings.getByRole('button', { name: '프로필 저장', exact: true }).click();
+  await expect(settings.getByRole('button', { name: '프로필 저장', exact: true })).toHaveCount(0);
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.displayName).toBe('수정한 프로필');
   await expect(settings.getByLabel('이름', { exact: true })).toHaveValue('수정한 프로필');
   assert.match((await rpc({ type: 'GET_APP' })).self.avatarUrl, /^data:image\/webp;base64,/);
@@ -122,10 +129,10 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
   assert.equal((await rpc({ type: 'GET_APP' })).members.length, 1);
   assert.equal((await rpc({ type: 'GET_APP' })).settings.sharePlayback, false);
   await settings.locator('.nav').getByRole('button', { name: '곡 추천', exact: true }).click();
-  await expect(settings.getByText('혼자 있어도 추천곡을 저장할 수 있어요. 나중에 들어오는 친구에게도 보여요.', { exact: true })).toBeVisible();
-  await settings.getByRole('button', { name: '이 곡을 방 전체에 추천', exact: true }).click();
-  await expect(settings.getByText('지금 내가 추천하는 음악', { exact: true })).toBeVisible();
-  await expect(settings.locator('#status')).toHaveText('추천곡을 저장했어요. 친구가 들어오면 함께 볼 수 있어요.');
+  await expect(settings.getByRole('button', { name: '지금 곡 추천', exact: true })).toBeEnabled();
+  await settings.getByRole('button', { name: '지금 곡 추천', exact: true }).click();
+  await expect(settings.getByText('추천 중', { exact: true })).toBeVisible();
+  await expect(settings.locator('#status')).toHaveText('추천했어요.');
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.recommendation?.item.title).toBe('첫 번째 곡');
 
   // HTTP saves must still update the local view if the realtime connection is down.
@@ -136,7 +143,7 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).connected).toBe(false);
   await settings.getByRole('button', { name: '추천 해제', exact: true }).click();
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.recommendation).toBe(null);
-  await settings.getByRole('button', { name: '이 곡을 방 전체에 추천', exact: true }).click();
+  await settings.getByRole('button', { name: '지금 곡 추천', exact: true }).click();
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.recommendation?.item.title).toBe('첫 번째 곡');
   await music.bringToFront();
   await expect(own.locator('.recommended')).toBeVisible();

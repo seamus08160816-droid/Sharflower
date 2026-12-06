@@ -65,6 +65,17 @@
       const track = tracks[fixture.index];
       return { video_id: track.id, title: track.title, author: track.artist };
     };
+    Object.assign(document.querySelector('#movie_player'), {
+      getPlayerState: () => media.paused ? 2 : 1,
+      loadVideoById(id) {
+        const index = tracks.findIndex(track => track.id === id);
+        if (index < 0) throw new Error('Unavailable fixture track');
+        fixture.clicks.push(`load:${id}`); fixture.index = index; fixture.queuePosition = index;
+        update(); media.play();
+      },
+      playVideo() { fixture.clicks.push('sync-play'); media.play(); update(); },
+      pauseVideo() { fixture.clicks.push('sync-pause'); media.pause(); update(); }
+    });
     document.querySelector('#play-pause-button').addEventListener('click', async () => {
       fixture.clicks.push('play-pause');
       if (media.paused) await media.play(); else media.pause();
