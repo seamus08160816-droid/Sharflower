@@ -61,6 +61,31 @@ function button(text, action, className = '', refreshAfter = true) {
   const e = h('button', className, text); e.type = 'button';
   if (action) e.addEventListener('click', () => task(() => action(e), e, refreshAfter)); return e;
 }
+function inlineConfirmation(container, trigger, { label, message, confirmText, action, onClose = () => {} }) {
+  const panel = h('div', 'inline-confirmation'); panel.hidden = true;
+  panel.setAttribute('role', 'group'); panel.setAttribute('aria-label', label);
+  const copy = h('p'); copy.id = `confirm-${crypto.randomUUID()}`;
+  let value;
+  const confirmButton = button(confirmText, async () => {
+    cancel.disabled = true; confirmButton.setAttribute('aria-busy', 'true');
+    try { await action(value); }
+    finally { cancel.disabled = false; confirmButton.removeAttribute('aria-busy'); }
+  });
+  confirmButton.setAttribute('aria-describedby', copy.id);
+  const hide = () => {
+    if (confirmButton.disabled) return;
+    panel.hidden = true; trigger.hidden = false; container.dataset.dirty = 'false'; value = null;
+    onClose(); if (trigger.isConnected) trigger.focus({ preventScroll: true });
+  };
+  const cancel = button('취소', hide, 'secondary', false);
+  const actions = h('div', 'actions'); actions.append(confirmButton, cancel); panel.append(copy, actions); container.append(panel);
+  panel.addEventListener('keydown', event => { if (event.key === 'Escape' && !confirmButton.disabled) { event.preventDefault(); hide(); } });
+  return { panel, show(next) {
+    value = next; copy.textContent = typeof message === 'function' ? message(next) : message;
+    container.dataset.dirty = 'true'; trigger.hidden = true; panel.hidden = false;
+    confirmButton.focus();
+  } };
+}
 function field(form, label, options = {}) {
   const wrapper = h('label', 'field'); wrapper.append(h('span', '', label));
   const input = h(options.multiline ? 'textarea' : 'input');
@@ -115,6 +140,7 @@ async function refresh(force = false) {
   const roomChanged = state.room?.id !== next.room?.id || state.room?.ownerId !== next.room?.ownerId;
   const explicitRefresh = forceRefreshPending;
   state = next;
+  document.documentElement.dataset.theme = state.settings?.theme || 'auto';
   force = forceRefreshPending || roomChanged; forceRefreshPending = false;
   renderHeader();
   if (!explicitRefresh && tab === 'profile' && profileView?.form.isConnected && profileView.context === profileContext(target || state.self?.id)) {
@@ -205,16 +231,32 @@ function roomPane(pane) {
     label.append(select); transfer.append(label);
     const handover = button('방장 권한 넘기기', null, 'secondary'); handover.type = 'submit'; handover.disabled = select.options.length <= 1;
     transfer.append(h('p', 'muted', '선택한 참여자가 비밀번호 변경과 방 종료 권한을 갖게 됩니다. 나는 이 방에 일반 참여자로 남아요.'), handover);
-    transfer.addEventListener('submit', event => { event.preventDefault(); task(async () => {
-      if (!confirm('선택한 참여자에게 방장 권한을 넘길까요?')) return;
-      await api('/v1/rooms/transfer', 'POST', { roomId: room.id, userId: select.value }); transfer.dataset.dirty = 'false'; notice('방장 권한을 넘겼어요.');
-    }, handover); }); pane.append(transfer);
+    const confirmation = inlineConfirmation(transfer, handover, {
+      label: '방장 권한 양도 확인', confirmText: '권한 넘기기 확인',
+      message: member => `${member.displayName}님에게 이 방의 방장 권한을 넘길까요? 나는 일반 참여자로 남습니다.`,
+      onClose: () => { select.disabled = false; },
+      action: async member => {
+        await api('/v1/rooms/transfer', 'POST', { roomId: room.id, userId: member.id });
+        transfer.dataset.dirty = 'false'; notice('방장 권한을 넘겼어요.');
+      }
+    });
+    confirmation.panel.dataset.transferConfirmation = '';
+    transfer.addEventListener('submit', event => {
+      event.preventDefault();
+      const member = state.members.find(member => member.id === select.value && member.id !== state.self.id);
+      if (!member) { notice('권한을 넘길 참여자를 선택해 주세요.', true); return; }
+      select.disabled = true; confirmation.show({ id: member.id, displayName: member.displayName });
+    }); pane.append(transfer);
 
   }
-  pane.append(button(room.ownerId === state.self.id ? '방 종료하고 나가기' : '방 나가기', async () => {
-    if (!confirm(room.ownerId === state.self.id ? '방을 종료하면 모든 참여자가 방에서 나가게 됩니다. 종료할까요?' : '이 방에서 나갈까요?')) return;
-    await api('/v1/rooms/leave', 'POST', { roomId: room.id }); notice('방에서 나왔어요.');
-  }, 'text'));
+  const leaveForm = h('form'); leaveForm.addEventListener('submit', event => event.preventDefault());
+  const leave = button(room.ownerId === state.self.id ? '방 종료하고 나가기' : '방 나가기', null, 'text'); leaveForm.append(leave);
+  const leaving = inlineConfirmation(leaveForm, leave, {
+    label: '방 나가기 확인', confirmText: room.ownerId === state.self.id ? '방 종료 확인' : '방 나가기 확인',
+    message: room.ownerId === state.self.id ? '이 방을 종료하면 모든 참여자가 이 방에서 나가게 됩니다. 다른 방은 유지됩니다.' : '이 방에서 나갈까요? 다른 방의 참여는 유지됩니다.',
+    action: async () => { await api('/v1/rooms/leave', 'POST', { roomId: room.id }); leaveForm.dataset.dirty = 'false'; notice('방에서 나왔어요.'); }
+  });
+  leave.addEventListener('click', () => leaving.show()); pane.append(leaveForm);
 }
 function recommendPane(pane) {
   if (!state.self) return connectForm(pane);

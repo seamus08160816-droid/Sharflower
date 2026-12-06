@@ -104,3 +104,35 @@ test('cloud accepts mixed-platform room playback and album recommendations witho
   assert.equal(friend.recommendation.item.platform, 'apple-music'); assert.equal(friend.recommendation.item.type, 'album');
   await call('/v1/playback', 'POST', { state: 'playing', track: { title: 'Spoof', platform: 'spotify', sourceUrl: 'https://music.apple.com/us/song/987654321' } }, a.token, 400);
 });
+
+test('cloud state retries if membership changes between selecting the room and reading its members', async t => {
+  const sqlite = new DatabaseSync(':memory:'); sqlite.exec('PRAGMA foreign_keys = ON');
+  for (const migration of ['0000_sharflower', '0001_reactions', '0002_multiple_rooms']) sqlite.exec(readFileSync(new URL(`../hosting/sharflower-api/drizzle/${migration}.sql`, import.meta.url), 'utf8'));
+  t.after(() => sqlite.close()); const db = new D1(sqlite), env = { DB: db };
+  let leaveDuringRead = false, guestId;
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => ({ bind(...args) {
+    const statement = prepare(sql).bind(...args);
+    if (sql.includes('WHERE m.room_id = ?')) {
+      const read = statement.all;
+      statement.all = async () => {
+        if (leaveDuringRead) { leaveDuringRead = false; sqlite.prepare('DELETE FROM members WHERE user_id = ?').run(guestId); }
+        return read();
+      };
+    }
+    return statement;
+  } });
+  async function call(path, token, method = 'GET', body, status = 200) {
+    const response = await handleRequest(new Request(`https://sharflower.test${path}`, { method, headers: token ? { Authorization: `Bearer ${token}` } : {}, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
+    const data = await response.json(); assert.equal(response.status, status, JSON.stringify(data)); return data;
+  }
+  const owner = await call('/v1/session', null, 'POST', { displayName: 'Owner' }, 201);
+  const guest = await call('/v1/session', null, 'POST', { displayName: 'Guest' }, 201); guestId = guest.state.self.id;
+  const room = await call('/v1/rooms', owner.token, 'POST', { name: 'Keep this room', requestId: crypto.randomUUID() }, 201);
+  await call('/v1/rooms/join', guest.token, 'POST', { code: room.room.code });
+  leaveDuringRead = true;
+  const state = await call('/v1/state', guest.token);
+  assert.equal(state.self.id, guestId); assert.equal(state.room, null); assert.deepEqual(state.rooms, []);
+  assert.equal((await call('/v1/state', owner.token)).room.id, room.room.id);
+  assert.ok(sqlite.prepare('SELECT 1 FROM sessions WHERE user_id = ?').get(guestId), 'Leaving does not revoke the user session');
+});

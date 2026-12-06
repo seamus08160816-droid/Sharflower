@@ -53,10 +53,11 @@ test('native Chrome: five dots below pause switch only the room, persist selecti
   await settings.bringToFront(); await settings.locator('.nav').getByRole('button',{name:'나의 방',exact:true}).click();
   await expect(settings.locator('.room-choice')).toHaveCount(5); await expect(settings.getByText('방 추가로 만들기 또는 참여하기',{exact:true})).toHaveCount(0);
   await settings.getByLabel('새 방장',{exact:true}).selectOption(friend.state.self.id);
-  settings.on('dialog',dialog=>dialog.accept()); await settings.getByRole('button',{name:'방장 권한 넘기기',exact:true}).click();
+  await settings.getByRole('button',{name:'방장 권한 넘기기',exact:true}).click();
+  await settings.getByRole('button',{name:'권한 넘기기 확인',exact:true}).click();
   await expect.poll(async()=>(await rpc({type:'GET_APP'})).room.ownerId).toBe(friend.state.self.id);
   await expect(settings.getByLabel('새 비밀번호',{exact:true})).toHaveCount(0);
-  await settings.getByRole('button',{name:'방 나가기',exact:true}).click(); await expect(settings.locator('.room-choice')).toHaveCount(4);
+  await settings.getByRole('button',{name:'방 나가기',exact:true}).click(); await settings.getByRole('button',{name:'방 나가기 확인',exact:true}).click(); await expect(settings.locator('.room-choice')).toHaveCount(4);
   await expect(settings.getByText('방 추가로 만들기 또는 참여하기',{exact:true})).toBeVisible();
   assert.equal((await api('/v1/state',friend.token)).rooms.length,2,'previous owner leaves without closing the transferred room');
   await music.bringToFront(); await expect(dots).toHaveCount(4);

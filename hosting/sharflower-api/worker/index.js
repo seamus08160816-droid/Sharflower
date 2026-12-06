@@ -66,12 +66,19 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
         recommendation: user.rec_id ? rec({ id: user.rec_id, room_id: user.room_id, sender_id: user.id, item: user.rec_item, created_at: user.rec_at }) : null };
     }
     const memberSql = 'SELECT u.*, m.joined_at, m.room_id, p.item AS play_item, p.state, p.received_at, r.id AS rec_id, r.item AS rec_item, r.created_at AS rec_at FROM users u LEFT JOIN members m ON m.user_id = u.id AND m.room_id = ? LEFT JOIN playback p ON p.user_id = u.id LEFT JOIN recommendations r ON r.sender_id = u.id AND r.room_id = m.room_id AND r.active = 1';
-    async function snapshot(userId) {
+    async function snapshot(userId, attempt = 0) {
       const { room, revision } = await roomSelection(one, userId);
       const rooms = (await all(joinedRoomsSql, userId)).map(roomSummary);
       const rows = await all(`${memberSql} WHERE ${room ? 'm.room_id' : 'u.id'} = ? ORDER BY m.joined_at, u.id`, room?.id || null, room?.id || userId);
       const user = rows.find(u => u.id === userId);
-      if (!user) fail(401, '다시 연결해 주세요.');
+      const latest = await one('SELECT room_revision FROM users WHERE id = ?', userId);
+      if (!latest) fail(401, '다시 연결해 주세요.');
+      // Selection and member queries can straddle a leave/transfer/switch. Retry a
+      // coherent read instead of treating a missing room membership as lost auth.
+      if (!user || latest.room_revision !== revision) {
+        if (attempt < 2) return snapshot(userId, attempt + 1);
+        fail(409, '방 상태가 변경되었습니다. 잠시 후 다시 시도해 주세요.');
+      }
       const received = await one('SELECT COALESCE(MAX(seq), 0) AS version FROM reactions WHERE recipient_id = ?', userId);
       const cursor = room ? (await one('SELECT COALESCE(MAX(seq), 0) AS cursor FROM reactions WHERE room_id = ?', room.id)).cursor : 0;
       return { rooms, roomRevision: revision, self: { ...member(user, true), receivedReactionVersion: received.version }, room: room ? { reactionCursor: cursor, id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
