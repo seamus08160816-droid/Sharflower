@@ -1,6 +1,7 @@
-import { DEFAULT_SETTINGS, SONG_TITLE_LANGUAGES, musicItem } from './shared.js';
+import { DEFAULT_SETTINGS, SONG_TITLE_LANGUAGES, musicItem, musicLink, platformOfUrl, MUSIC_PATTERNS } from './shared.js';
 import { createSongTitles } from './song-titles.js';
 import { queueNextInPage } from './queue-next.js';
+import { queueAppleMusicInPage, queueSpotifyInPage } from './web-queue.js';
 
 let settings = { ...DEFAULT_SETTINGS };
 let token = null;
@@ -24,7 +25,7 @@ const songTitles = createSongTitles({ onChange: language => {
 } });
 
 function musicTab(url) {
-  try { return new URL(url).origin === 'https://music.youtube.com'; }
+  try { return MUSIC_PATTERNS.some(pattern => new URL(url).origin === pattern.slice(0, -2)); }
   catch { return false; }
 }
 
@@ -57,7 +58,7 @@ function overlayState() {
   const self = snapshot.self ? { ...snapshot.self, online: true,
     playback: { track: songTitles.get(lastOwnTrack, settings.songTitleLanguage), state: source?.state === 'playing' ? 'playing' : 'paused' } } : null;
   return { ...snapshot, self, connected, settings,
-    controls: { connected: Boolean(source), play: Boolean(source?.capabilities?.play),
+    controls: { connected: Boolean(source), platform: source?.platform || platformOfUrl(source?.track?.sourceUrl), queue: Boolean(source?.track && source?.capabilities?.queue), play: Boolean(source?.capabilities?.play),
       previous: Boolean(source?.capabilities?.previous), next: Boolean(source?.capabilities?.next) } };
 }
 async function activeTabIds() {
@@ -157,7 +158,7 @@ async function registerOverlayNow() {
   const registered = await chrome.scripting.getRegisteredContentScripts();
   if (registered.some(script => script.id === 'sharflower-overlay')) await chrome.scripting.unregisterContentScripts({ ids: ['sharflower-overlay'] });
   if (patterns.length) await chrome.scripting.registerContentScripts([{ id: 'sharflower-overlay', matches: patterns,
-    excludeMatches: ['https://music.youtube.com/*'], js: ['overlay.js'], runAt: 'document_idle', allFrames: false }]);
+    excludeMatches: MUSIC_PATTERNS, js: ['overlay.js'], runAt: 'document_idle', allFrames: false }]);
   const tabs = await chrome.tabs.query({});
   await Promise.allSettled(tabs.filter(tab => /^https?:\/\//.test(tab.url || '')).map(tab => chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['overlay.js'] })));
 }
@@ -166,11 +167,12 @@ function registerOverlay() {
   return registrationChain;
 }
 async function restoreMusicSources(inject = false) {
-  const tabs = await chrome.tabs.query({ url: 'https://music.youtube.com/*' });
+  const tabs = await chrome.tabs.query({ url: MUSIC_PATTERNS });
   await Promise.allSettled(tabs.filter(tab => musicTab(tab.url)).map(async tab => {
     if (inject) {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: ['music-bridge.js'] });
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['music-source.js', 'overlay.js'] });
+      const youtube = platformOfUrl(tab.url) === 'youtube-music';
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: [youtube ? 'music-bridge.js' : 'web-music-bridge.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [youtube ? 'music-source.js' : 'web-music-source.js', 'overlay.js'] });
     }
     await chrome.tabs.sendMessage(tab.id, { type: 'SOURCE_REFRESH' }, { frameId: 0 });
   }));
@@ -196,16 +198,20 @@ async function handle(message, sender) {
   if (message.type === 'SOURCE_REPORT') {
     if (sender.frameId !== 0 || !musicTab(sender.url) || !sender.tab?.id) throw new Error('유효하지 않은 재생 소스입니다.');
     const currentTab = await chrome.tabs.get(sender.tab.id).catch(() => null);
-    if (!musicTab(currentTab?.url)) return null;
+    if (!musicTab(currentTab?.url) || platformOfUrl(currentTab.url) !== platformOfUrl(sender.url)) return null;
+    const platform = platformOfUrl(currentTab.url);
     const data = message.data; const previous = sources.get(sender.tab.id);
     if (!data || !['playing', 'paused', 'stopped', 'unknown'].includes(data.state)) throw new Error('잘못된 재생 상태입니다.');
     if (previous?.documentId === sender.documentId && previous.sequence >= data.sequence) return null;
     let track = null;
-    if (data.track) track = musicItem(data.track);
+    if (data.track) {
+      track = musicItem(data.track);
+      if (track.platform !== platform) throw new Error('재생 탭과 음악 플랫폼이 일치하지 않습니다.');
+    }
     if (data.state === 'playing' && !track) data.state = 'unknown';
     const startedAt = data.state === 'playing' && (previous?.state !== 'playing' || previous?.track?.sourceUrl !== track?.sourceUrl) ? Date.now() : previous?.startedAt || 0;
-    sources.set(sender.tab.id, { state: data.state, track, sequence: data.sequence, documentId: sender.documentId,
-      reportedAt: Date.now(), startedAt, capabilities: { play: Boolean(data.capabilities?.play), previous: Boolean(data.capabilities?.previous), next: Boolean(data.capabilities?.next) } });
+    sources.set(sender.tab.id, { platform, state: data.state, track, sequence: data.sequence, documentId: sender.documentId,
+      reportedAt: Date.now(), startedAt, capabilities: { queue: platform === 'youtube-music' || Boolean(data.capabilities?.queue), play: Boolean(data.capabilities?.play), previous: Boolean(data.capabilities?.previous), next: Boolean(data.capabilities?.next) } });
     const source = chooseSource();
     if (source?.state === 'playing' && source.track) {
       lastOwnTrack = source.track; await chrome.storage.local.set({ lastOwnTrack });
@@ -215,32 +221,37 @@ async function handle(message, sender) {
   if (message.type === 'FOCUS_MUSIC_SOURCE') {
     const source = chooseSource();
     const tab = source ? await chrome.tabs.get(representativeId).catch(() => null) : null;
-    if (!musicTab(tab?.url)) throw new Error('연결된 유튜브 뮤직 탭이 없습니다. 유튜브 뮤직을 열고 음악을 재생해 주세요.');
+    if (!musicTab(tab?.url)) throw new Error('연결된 음악 웹 플레이어 탭이 없습니다. 음악을 먼저 재생해 주세요.');
     const window = await chrome.windows.get(tab.windowId);
     await chrome.tabs.update(tab.id, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true, ...(window.state === 'minimized' ? { state: 'normal' } : {}) });
     return null;
   }
   if (message.type === 'OPEN_MUSIC') {
-    const url = new URL(message.url);
-    const item = musicItem({ sourceUrl: url.href, title: '음악', type: url.pathname === '/watch' ? 'track' : 'album' });
+    const item = musicItem({ sourceUrl: message.url, title: '음악' });
     await chrome.tabs.create({ url: item.sourceUrl }); return null;
   }
   if (message.type === 'QUEUE_NEXT') {
-    const item = musicItem({ type: 'track', title: '음악', sourceUrl: message.url });
+    const item = musicItem({ type: message.itemType, title: '음악', sourceUrl: message.url });
     const source = chooseSource();
-    if (!source?.track) throw new Error('유튜브 뮤직에서 음악을 먼저 재생해 주세요.');
+    if (!source?.track) throw new Error('음악 웹 플레이어에서 음악을 먼저 재생해 주세요.');
+    if (item.platform !== source.platform) throw new Error('같은 플랫폼의 음악만 다음 곡으로 추가할 수 있어요.');
+    if (!source.capabilities.queue) throw new Error('현재 웹 플레이어의 대기열 기능에 연결할 수 없어요.');
     if (queueBusy) throw new Error('이전 곡 추가를 처리하고 있어요.');
     const tabId = representativeId;
     queueBusy = true;
     try {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
-      if (!musicTab(tab?.url)) throw new Error('유튜브 뮤직 탭에 다시 연결해 주세요.');
+      if (!musicTab(tab?.url) || platformOfUrl(tab.url) !== item.platform) throw new Error('음악 웹 플레이어 탭에 다시 연결해 주세요.');
       const target = { tabId, ...(source.documentId ? { documentIds: [source.documentId] } : { frameIds: [0] }) };
-      const results = await chrome.scripting.executeScript({ target, world: 'MAIN', func: queueNextInPage,
-        args: [new URL(item.sourceUrl).searchParams.get('v'), new URL(source.track.sourceUrl).searchParams.get('v')] });
+      const destination = musicLink(item.sourceUrl), current = musicLink(source.track.sourceUrl);
+      const func = item.platform === 'spotify' ? queueSpotifyInPage : item.platform === 'apple-music' ? queueAppleMusicInPage : queueNextInPage;
+      const args = [destination.id, current.id];
+      if (item.platform !== 'youtube-music' || item.type === 'album') args.push(item.type);
+      if (item.platform === 'spotify') args.push(`${String(message.title || '').slice(0, 200)} ${String(message.artist || '').slice(0, 200)}`.trim());
+      const results = await chrome.scripting.executeScript({ target, world: 'MAIN', func, args });
       const result = results?.[0]?.result;
-      if (!result?.ok) throw new Error(result?.error || '다음 곡으로 추가하지 못했어요. 유튜브 뮤직 탭을 확인해 주세요.');
+      if (!result?.ok) throw new Error(result?.error || '다음 곡으로 추가하지 못했어요. 음악 웹 플레이어를 확인해 주세요.');
       return null;
     } finally { queueBusy = false; }
   }
@@ -252,7 +263,7 @@ async function handle(message, sender) {
   }
   if (message.type === 'CONTROL') {
     const source = chooseSource();
-    if (!source || !['previous', 'play', 'pause', 'next'].includes(message.action)) throw new Error('유튜브 뮤직을 열고 연결해 주세요.');
+    if (!source || !['previous', 'play', 'pause', 'next'].includes(message.action)) throw new Error('음악 웹 플레이어를 열고 연결해 주세요.');
     const capability = ['play', 'pause'].includes(message.action) ? 'play' : message.action;
     if (!source.capabilities[capability]) throw new Error('현재 사용할 수 없는 기능입니다.');
     let timeout;

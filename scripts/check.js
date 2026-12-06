@@ -1,3 +1,4 @@
+import './sync-music-protocol.js';
 import { readdir, readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 async function walk(path) {

@@ -7,6 +7,11 @@
     pause: '<path d="M8 5v14M16 5v14"/>',
     music: '<path d="M9 18V5l11-2v13M9 8l11-2"/><ellipse cx="5.5" cy="18" rx="3.5" ry="3"/><ellipse cx="16.5" cy="16" rx="3.5" ry="3"/>'
   };
+  const platformOf = item => {
+    try { return ({ 'music.youtube.com': 'youtube-music', 'open.spotify.com': 'spotify', 'music.apple.com': 'apple-music' })[new URL(item?.sourceUrl).hostname] || null; } catch { return null; }
+  };
+  const platformName = platform => ({ 'youtube-music': 'YouTube Music', spotify: 'Spotify', 'apple-music': 'Apple Music' })[platform] || '지원하지 않는 플랫폼';
+  const openLabel = platform => platform === 'youtube-music' ? '유튜브 뮤직에서 열기' : `${platformName(platform)}에서 열기`;
   const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.music}</svg>`;
   const css = `
     :host{all:initial!important;position:fixed!important;--sf-player-clearance:0px;inset:auto 24px calc(24px + var(--sf-player-clearance)) auto!important;z-index:2147483600!important;pointer-events:none!important;color-scheme:light dark;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo",sans-serif!important;font-size:13px!important;line-height:1.4!important;max-width:calc(100vw - 48px)!important}
@@ -69,39 +74,51 @@
       anchor?.setAttribute('aria-expanded', 'false');
       if (restoreFocus && anchor?.isConnected) anchor.focus({ preventScroll: true });
     }
-    showSongMenu(userId, anchor) {
+    canQueue(item) {
+      const platform = this.state.controls?.platform || platformOf(this.state.self?.playback?.track);
+      return Boolean(this.state.controls?.connected && this.state.controls?.queue !== false && platform && platform === platformOf(item));
+    }
+    queueReason(item) {
+      if (!this.state.controls?.connected) return '음악 웹 플레이어에서 음악을 먼저 재생해 주세요.';
+      const platform = this.state.controls?.platform || platformOf(this.state.self?.playback?.track);
+      if (platform !== platformOf(item)) return `같은 플랫폼에서만 다음 곡으로 추가할 수 있어요. 현재 내 플랫폼: ${platformName(platform)}`;
+      if (this.state.controls?.queue === false) return '현재 웹 플레이어의 대기열 기능에 연결할 수 없어요.';
+      if (platform === 'spotify') return 'Spotify에 이미 추가한 곡이 있으면 기존 대기열 순서를 따라요.';
+      return '';
+    }
+    showSongMenu(userId, anchor, recommendation = false) {
       if (this.menuContext?.anchor === anchor) { this.closeSongMenu(); return; }
       this.closeSongMenu(false);
-      const user = this.state.members?.find(member => member.id === userId);
-      const track = user?.playback?.track;
+      const user = userId === this.state.self?.id ? this.state.self : this.state.members?.find(member => member.id === userId);
+      const track = recommendation ? user?.recommendation?.item : user?.playback?.track;
       if (!track) return;
       const menu = element('div', 'song-menu'); menu.setAttribute('role', 'dialog'); menu.setAttribute('aria-label', '곡 선택');
-      this.songMenu = menu; this.menuContext = { userId, anchor, url: track.sourceUrl };
+      this.songMenu = menu; this.menuContext = { userId, anchor, recommendation, url: track.sourceUrl, item: track };
       anchor.setAttribute('aria-expanded', 'true');
       const header = element('div', 'song-menu-head');
       const close = element('button', 'menu-close', '×'); close.type = 'button'; close.setAttribute('aria-label', '곡 메뉴 닫기');
       close.addEventListener('click', () => this.closeSongMenu()); header.append(element('strong', '', track.title), close);
-      const add = element('button', 'queue-next', '내 다음 곡으로 추가'); add.type = 'button';
-      add.disabled = this.queuePending || !this.state.controls?.connected;
+      const add = element('button', 'queue-next', track.type === 'album' ? '앨범을 다음 순서로 추가' : '내 다음 곡으로 추가'); add.type = 'button';
+      add.disabled = this.queuePending || !this.canQueue(track);
       add.addEventListener('click', async () => {
         if (this.queuePending) return;
         this.queuePending = true; add.disabled = true; add.setAttribute('aria-busy', 'true');
         try {
-          await this.onAction('queue-next', { url: track.sourceUrl });
+          await this.onAction('queue-next', { url: track.sourceUrl, itemType: track.type, title: track.title, artist: track.artist });
           if (this.songMenu === menu) this.closeSongMenu();
           this.toast('내 다음 곡으로 추가했어요.');
         } catch (error) { this.toast(error.message || '다음 곡으로 추가하지 못했어요.'); }
         finally {
           this.queuePending = false; add.removeAttribute('aria-busy');
-          add.disabled = !this.state.controls?.connected;
+          add.disabled = !this.canQueue(track);
           const current = this.songMenu?.querySelector('.queue-next');
-          if (current) current.disabled = !this.state.controls?.connected;
+          if (current) current.disabled = !this.canQueue(this.menuContext.item);
         }
       });
-      const open = element('button', '', '유튜브 뮤직에서 열기'); open.type = 'button';
+      const open = element('button', '', openLabel(platformOf(track))); open.type = 'button';
       open.addEventListener('click', () => { this.closeSongMenu(); this.action('music', { url: track.sourceUrl }); });
-      menu.append(header, add, open);
-      if (!this.state.controls?.connected) menu.append(element('p', '', '유튜브 뮤직에서 음악을 먼저 재생해 주세요.'));
+      const reason = element('p', 'queue-reason', this.queueReason(track)); reason.hidden = !reason.textContent;
+      menu.append(header, element('p', 'song-platform', `플랫폼: ${platformName(platformOf(track))} · ${track.type === 'album' ? '앨범' : '곡'}`), add, open, reason);
       this.root.append(menu);
       const rect = anchor.getBoundingClientRect(); const bounds = menu.getBoundingClientRect();
       menu.style.left = `${Math.max(12, Math.min(innerWidth - bounds.width - 12, rect.right - bounds.width))}px`;
@@ -138,7 +155,7 @@
       for (const anchor of [main, bubble, rec]) anchor.addEventListener('click', event => {
         event.preventDefault();
         if (!anchor.hasAttribute('href')) return;
-        if (anchor === rec) { this.closeSongMenu(false); this.action('music', { url: anchor.href }); }
+        if (anchor === rec) this.showSongMenu(id, anchor, true);
         else if (id === this.state.self?.id) { this.closeSongMenu(false); this.action('focus-source'); }
         else this.showSongMenu(id, anchor);
       });
@@ -167,7 +184,7 @@
       if (track) {
         const changed = p.main.dataset.track && p.main.dataset.track !== track.sourceUrl;
         p.main.dataset.track = track.sourceUrl;
-        const description = `${track.title}${track.artist ? ` · ${track.artist}` : ''} · ${playing ? '지금 듣는 중' : user.online ? '마지막으로 들은 곡' : '오프라인'}${own ? ' · 연결된 유튜브 뮤직 탭으로 이동' : ''}`;
+        const description = `${track.title}${track.artist ? ` · ${track.artist}` : ''} · ${playing ? '지금 듣는 중' : user.online ? '마지막으로 들은 곡' : '오프라인'}${own ? ` · 연결된 ${platformName(platformOf(track))} 탭으로 이동` : ''}`;
         p.main.href = track.sourceUrl; p.main.title = description; p.main.setAttribute('aria-label', description);
         p.bubble.href = track.sourceUrl; p.bubble.textContent = track.title; p.bubble.title = description; p.bubble.setAttribute('aria-label', description);
         art(p.main, track);
@@ -187,7 +204,7 @@
         p.rec.dataset.item = user.recommendation.id;
         p.rec.href = recommended.sourceUrl;
         p.rec.title = `${user.displayName}의 추천 ${recommended.type === 'album' ? '앨범' : '곡'} · ${recommended.title}`;
-        p.rec.setAttribute('aria-label', p.rec.title); art(p.rec, recommended);
+        p.rec.setAttribute('aria-label', p.rec.title); p.rec.setAttribute('aria-haspopup', 'dialog'); p.rec.setAttribute('aria-expanded', String(this.menuContext?.anchor === p.rec)); art(p.rec, recommended);
         if (changed && !matchMedia('(prefers-reduced-motion: reduce)').matches) p.rec.animate([{ opacity: 0, scale: '.8' }, { opacity: .56, scale: '1.04' }, { opacity: .42, scale: '1' }], { duration: 380, easing: 'cubic-bezier(.2,.9,.25,1.12)' });
       } else p.rec.removeAttribute('href');
       p.controls.hidden = !own;
@@ -201,7 +218,7 @@
             button.disabled = this.commandPending || !capabilities.connected || !capabilities.play;
           } else button.disabled = this.commandPending || !capabilities.connected || !capabilities[button.dataset.action];
           if (this.commandPending) button.title = '재생 명령을 확인하고 있어요';
-          else if (button.disabled) button.title = '유튜브 뮤직 연결 필요 또는 사용할 수 없는 기능';
+          else if (button.disabled) button.title = '음악 웹 플레이어 연결 필요 또는 사용할 수 없는 기능';
         }
       }
       return p.row;
@@ -221,9 +238,14 @@
       const members = candidates.slice(0, limit).reverse();
       const keep = new Set(members.map(u => u.id)); if (own) keep.add(own.id);
       if (this.menuContext) {
-        const user = members.find(member => member.id === this.menuContext.userId);
-        if (!user || user.playback?.track?.sourceUrl !== this.menuContext.url) this.closeSongMenu(false);
-        else this.songMenu.querySelector('.queue-next').disabled = this.queuePending || !state.controls?.connected;
+        const user = this.menuContext.userId === state.self?.id ? state.self : members.find(member => member.id === this.menuContext.userId);
+        const item = this.menuContext.recommendation ? user?.recommendation?.item : user?.playback?.track;
+        if (!item || item.sourceUrl !== this.menuContext.url) this.closeSongMenu(false);
+        else {
+          this.songMenu.querySelector('.queue-next').disabled = this.queuePending || !this.canQueue(item);
+          const reason = this.songMenu.querySelector('.queue-reason');
+          reason.textContent = this.queueReason(item); reason.hidden = !reason.textContent;
+        }
       }
       for (const [id, p] of this.rows) if (!keep.has(id)) { p.row.remove(); this.rows.delete(id); }
       if (candidates.length > members.length) {

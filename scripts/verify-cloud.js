@@ -51,6 +51,17 @@ try {
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.playback?.track?.title, { timeout: 15_000 }).toBe('共有する曲名');
   const profile = await api(`/v1/profiles/${friend.state.self.id}`, ownToken);
   assert.equal(profile.history[0].id, rec.id); assert.equal(profile.user.displayName, '프로필 변경 확인');
+  for (const sample of [
+    { platform: 'spotify', title: 'Spotify cloud verification', sourceUrl: 'https://open.spotify.com/track/4iV5W9uYEdYUVa79Axb7Rh' },
+    { platform: 'apple-music', title: 'Apple cloud verification', sourceUrl: 'https://music.apple.com/us/song/987654321' }
+  ]) {
+    await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: sample });
+    await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.playback?.track?.platform, { timeout: 15_000 }).toBe(sample.platform);
+  }
+  const album = { platform: 'apple-music', type: 'album', title: 'Apple album cloud verification', sourceUrl: 'https://music.apple.com/us/album/123456789' };
+  await api('/v1/recommendations', friend.token, 'POST', { item: album, requestId: crypto.randomUUID() });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.recommendation?.item.platform, { timeout: 15_000 }).toBe('apple-music');
+
   await page.locator('.nav').getByRole('button', { name: '프로필', exact: true }).click();
   await expect(page.getByLabel('이름', { exact: true })).toBeVisible();
   await page.getByLabel('이름', { exact: true }).fill('클라우드 프로필 저장 확인');
@@ -71,7 +82,7 @@ try {
   await mkdir('artifacts', { recursive: true });
   await page.screenshot({ path: 'artifacts/cloud-extension.png', fullPage: true });
   assert.deepEqual(errors, []);
-  console.log('Public HTTPS + real Chrome: name-only signup, password room, denied wrong password, polling, room-wide recommendations, playback, profile photo/name/history, reconnect and offline presence passed.');
+  console.log('Public HTTPS + real Chrome: all three platform payloads, Apple album recommendation, name-only signup, password room, denied wrong password, polling, room-wide recommendations, playback, profile photo/name/history, reconnect and offline presence passed.');
 } finally {
   for (const token of [ownToken, friend?.token].filter(Boolean)) await api('/v1/me', token, 'DELETE').catch(error => console.error('Test account cleanup failed:', error.message));
   await context?.close();

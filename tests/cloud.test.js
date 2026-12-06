@@ -78,3 +78,25 @@ test('cloud D1 persists room-wide recommendations, profiles, playback and expiri
   assert.equal((await call('/v1/state', 'GET', undefined, b.token)).room, null);
   await call('/v1/state', 'GET', undefined, a.token, 401);
 });
+
+test('cloud accepts mixed-platform room playback and album recommendations without a schema change', async t => {
+  const sqlite = new DatabaseSync(':memory:'); sqlite.exec('PRAGMA foreign_keys = ON');
+  sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0000_sharflower.sql', import.meta.url), 'utf8'));
+  t.after(() => sqlite.close()); const env = { DB: new D1(sqlite) };
+  async function call(path, method = 'GET', body, token, status = 200) {
+    const response = await handleRequest(new Request(`https://sharflower.test${path}`, { method, headers: token ? { Authorization: `Bearer ${token}` } : {}, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
+    const value = await response.json(); assert.equal(response.status, status, JSON.stringify(value)); return value;
+  }
+  const a = await call('/v1/session', 'POST', { displayName: 'Spotify' }, null, 201);
+  const b = await call('/v1/session', 'POST', { displayName: 'Apple' }, null, 201);
+  const state = await call('/v1/rooms', 'POST', { name: 'Mixed', requestId: crypto.randomUUID() }, a.token, 201);
+  await call('/v1/rooms/join', 'POST', { code: state.room.code }, b.token);
+  await call('/v1/playback', 'POST', { state: 'playing', track: { title: 'Spotify song', sourceUrl: 'https://open.spotify.com/track/4iV5W9uYEdYUVa79Axb7Rh', coverUrl: 'https://i.scdn.co/image/cover' } }, a.token);
+  await call('/v1/playback', 'POST', { state: 'playing', track: { title: 'Apple song', sourceUrl: 'https://music.apple.com/us/album/name/123456789?i=987654321', coverUrl: 'https://is1-ssl.mzstatic.com/image/cover.jpg' } }, b.token);
+  await call('/v1/recommendations', 'POST', { item: { title: 'Apple album', type: 'album', sourceUrl: 'https://music.apple.com/us/album/name/123456789' }, requestId: crypto.randomUUID() }, b.token, 201);
+  const shared = await call('/v1/state', 'GET', null, a.token);
+  assert.deepEqual(shared.members.map(member => member.playback.track.platform).sort(), ['apple-music', 'spotify']);
+  const friend = shared.members.find(member => member.id === b.state.self.id);
+  assert.equal(friend.recommendation.item.platform, 'apple-music'); assert.equal(friend.recommendation.item.type, 'album');
+  await call('/v1/playback', 'POST', { state: 'playing', track: { title: 'Spoof', platform: 'spotify', sourceUrl: 'https://music.apple.com/us/song/987654321' } }, a.token, 400);
+});

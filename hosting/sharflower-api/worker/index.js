@@ -1,3 +1,4 @@
+import { musicItem, safeImage } from './music.js';
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 
 const POLL_MS = 3000, LEASE = 65_000, SESSION = 30 * 86400_000;
@@ -17,27 +18,6 @@ async function passwordMatches(password, stored) {
   const [salt, encoded] = stored.split(':');
   return timingSafeEqual(await derive(password, salt), Buffer.from(encoded, 'hex'));
 }
-function safeImage(value, avatar = false) {
-  if (typeof value !== 'string') return '';
-  if (avatar && value.length <= 128_000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)) return value;
-  try { const u = new URL(value); if (u.protocol === 'https:' && /(^|\.)(ytimg\.com|googleusercontent\.com|ggpht\.com)$/.test(u.hostname)) return u.href; } catch {}
-  return '';
-}
-function musicItem(value) {
-  if (!value || typeof value !== 'object') fail(400, '음악 정보를 확인해 주세요.');
-  let url; try { url = new URL(value.sourceUrl); } catch { fail(400, '음악 링크를 확인해 주세요.'); }
-  if (url.protocol !== 'https:' || !['music.youtube.com', 'www.youtube.com', 'youtube.com'].includes(url.hostname)) fail(400, '유튜브 뮤직 링크를 입력해 주세요.');
-  const type = value.type === 'album' ? 'album' : 'track';
-  if (type === 'track') {
-    const id = url.searchParams.get('v');
-    if (url.pathname !== '/watch' || !/^[\w-]{11}$/.test(id || '')) fail(400, '올바른 곡 링크가 아닙니다.');
-    url.hostname = 'music.youtube.com'; url.search = new URLSearchParams({ v: id }).toString();
-  } else if (url.hostname !== 'music.youtube.com' || !((url.pathname.startsWith('/browse/') && /^[\w-]+$/.test(url.pathname.slice(8))) || (url.pathname === '/playlist' && /^[\w-]{8,200}$/.test(url.searchParams.get('list') || '')))) fail(400, '앨범 링크를 확인해 주세요.');
-  url.hash = '';
-  const title = String(value.title || '').trim().slice(0, 200);
-  if (!title) fail(400, '곡 또는 앨범 이름을 입력해 주세요.');
-  return { type, title, artist: String(value.artist || '').trim().slice(0, 200), sourceUrl: url.href, coverUrl: safeImage(value.coverUrl) };
-}
 async function bodyOf(request) {
   if (Number(request.headers.get('content-length')) > 256_000) fail(413, '요청이 너무 큽니다.');
   const reader = request.body?.getReader(); if (!reader) return {};
@@ -46,7 +26,7 @@ async function bodyOf(request) {
   const bytes = new Uint8Array(size); let at = 0; for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
   try { const body = JSON.parse(new TextDecoder().decode(bytes) || '{}'); if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(); return body; } catch { fail(400, '요청 형식을 확인해 주세요.'); }
 }
-const page = `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sharflower 공유 서버</title><style>*{box-sizing:border-box}body{margin:0;background:#fffcf0;color:#29281e;font:17px/1.7 system-ui,sans-serif}main{max-width:680px;margin:12vh auto;padding:32px}.mark{display:inline-grid;place-items:center;background:#ffe447;border-radius:24px;width:80px;height:80px;font-size:52px}h1{font-size:48px;letter-spacing:-2px;margin:20px 0 0}h2{font-size:22px;margin-top:44px}p{color:#6c6755}li{padding:6px 0}code{overflow-wrap:anywhere}small{display:block;margin-top:40px;color:#79725b}</style><main><span class="mark" aria-hidden="true">✳</span><h1>sharflower</h1><h2>설치 및 연결 방법</h2><ol><li>Chrome에 Sharflower 확장 프로그램을 설치해 주세요.</li><li>확장 프로그램에서 이름을 입력하고 연결하세요.</li><li>방을 만들고 친구에게 방 코드와 비밀번호를 공유하세요.</li><li>유튜브 뮤직에서 음악을 재생하세요. 재생 정보 공유는 기본으로 켜져 있으며 설정에서 끌 수 있어요.</li></ol><p>공유 서버가 준비되어 있습니다. 개인 컴퓨터에서 별도로 서버를 실행할 필요가 없습니다.</p><small>방 코드가 없는 사람에게 프로필과 음악을 공개하지 않습니다.<br>접속 정보는 각 Chrome 프로필에 저장됩니다.</small></main></html>`;
+const page = `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sharflower 공유 서버</title><style>*{box-sizing:border-box}body{margin:0;background:#fffcf0;color:#29281e;font:17px/1.7 system-ui,sans-serif}main{max-width:680px;margin:12vh auto;padding:32px}.mark{display:inline-grid;place-items:center;background:#ffe447;border-radius:24px;width:80px;height:80px;font-size:52px}h1{font-size:48px;letter-spacing:-2px;margin:20px 0 0}h2{font-size:22px;margin-top:44px}p{color:#6c6755}li{padding:6px 0}code{overflow-wrap:anywhere}small{display:block;margin-top:40px;color:#79725b}</style><main><span class="mark" aria-hidden="true">✳</span><h1>sharflower</h1><h2>설치 및 연결 방법</h2><ol><li>Chrome에 Sharflower 확장 프로그램을 설치해 주세요.</li><li>확장 프로그램에서 이름을 입력하고 연결하세요.</li><li>방을 만들고 친구에게 방 코드와 비밀번호를 공유하세요.</li><li>YouTube Music·Spotify·Apple Music 웹에서 음악을 재생하세요. 재생 정보 공유는 기본으로 켜져 있으며 설정에서 끌 수 있어요.</li></ol><p>공유 서버가 준비되어 있습니다. 개인 컴퓨터에서 별도로 서버를 실행할 필요가 없습니다.</p><small>방 코드가 없는 사람에게 프로필과 음악을 공개하지 않습니다.<br>접속 정보는 각 Chrome 프로필에 저장됩니다.</small></main></html>`;
 const rec = row => row ? { id: row.id, roomId: row.room_id, senderId: row.sender_id, item: JSON.parse(row.item), createdAt: row.created_at } : null;
 
 export async function handleRequest(request, env, { now = Date.now() } = {}) {
@@ -63,7 +43,7 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
     }
     if (method === 'OPTIONS') { headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type'); headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS'); return new Response(null, { status: 204, headers }); }
     if (method === 'GET' && path === '/') { headers.set('Content-Type', 'text/html; charset=utf-8'); headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); return new Response(page, { headers }); }
-    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.5.2', transport: 'polling', pollIntervalMs: POLL_MS });
+    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.6.0', platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
     if (!path.startsWith('/v1/')) fail(404, '요청한 기능을 찾을 수 없습니다.');
     if (!env.DB) fail(503, '공유 서버를 준비하고 있습니다.');
     const db = env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;

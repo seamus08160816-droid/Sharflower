@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import { createApp } from '../server/app.js';
 import { DEFAULT_SETTINGS } from '../extension/shared.js';
 import { findChrome } from '../scripts/chrome.js';
@@ -34,6 +34,8 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   await own.locator('.bubble').click();
   assert.match(await page.locator('#activity').textContent(), /연결된 유튜브 뮤직 탭으로 이동/);
   await rec.click({ position: { x: 8, y: 15 } });
+  assert.match(await root.locator('.song-platform').textContent(), /YouTube Music/);
+  await root.getByRole('button', { name: '유튜브 뮤직에서 열기', exact: true }).click();
   assert.match(await page.locator('#activity').textContent(), /Afterglow/);
   assert.equal(await friend.locator('.main-cover').getAttribute('href'), 'https://music.youtube.com/watch?v=demo0000001');
   await own.getByRole('button', { name: '일시정지', exact: true }).click();
@@ -94,13 +96,16 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   const user = await userResponse.json(); let settings = { ...DEFAULT_SETTINGS, serverUrl: base };
   let failProfileHistory = true;
   let profileReads = 0;
+  let holdAppRead = false, releaseAppRead;
   const ui = await browser.newPage({ viewport: { width: 1200, height: 960 } });
   ui.setDefaultTimeout(10_000);
   await ui.exposeFunction('testChromeRequest', async message => {
     try {
       if (message.type === 'GET_APP') {
         const res = await fetch(base + '/v1/state', { headers: { Authorization: `Bearer ${user.token}` } });
-        return { ok: true, data: { ...await res.json(), connected: true, settings } };
+        const value = { ok: true, data: { ...await res.json(), connected: true, settings } };
+        if (holdAppRead) { holdAppRead = false; await new Promise(resolve => { releaseAppRead = resolve; }); }
+        return value;
       }
       if (message.type === 'API') {
         if (message.path.startsWith('/v1/profiles/')) {
@@ -115,12 +120,17 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
     } catch (error) { return { ok: false, error: error.message }; }
   });
   await ui.addInitScript(() => {
-    globalThis.chrome = { runtime: { sendMessage: message => globalThis.testChromeRequest(message), onMessage: { addListener() {} } },
+    globalThis.testStateListeners = []; globalThis.appReadResponses = 0;
+    globalThis.chrome = { runtime: { sendMessage: async message => {
+      const value = await globalThis.testChromeRequest(message);
+      if (message.type === 'GET_APP') globalThis.appReadResponses++;
+      return value;
+    }, onMessage: { addListener(listener) { globalThis.testStateListeners.push(listener); } } },
       permissions: { request: async () => true }, tabs: { create: async () => {} } };
   });
   await ui.route('**/extension/*', async route => {
     const name = new URL(route.request().url()).pathname.split('/').pop();
-    if (['settings.html', 'settings.css', 'settings.js', 'shared.js', 'popup.html'].includes(name)) return route.fulfill({ path: resolve('extension', name) });
+    if (['settings.html', 'settings.css', 'settings.js', 'shared.js', 'music-protocol.js', 'popup.html'].includes(name)) return route.fulfill({ path: resolve('extension', name) });
     return route.abort();
   });
   await ui.goto(base + '/extension/settings.html');
@@ -133,7 +143,7 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   assert.match(await ui.locator('.pill').textContent(), /비밀번호 있음/);
   await ui.screenshot({ path: 'artifacts/settings-room.png', fullPage: true });
   await ui.locator('.nav').getByRole('button', { name: '곡 추천' }).click();
-  await ui.getByLabel('유튜브 뮤직 링크').fill('https://music.youtube.com/watch?v=abcdefghijk');
+  await ui.getByLabel('음악 링크').fill('https://music.youtube.com/watch?v=abcdefghijk');
   await ui.getByLabel('곡·앨범 이름').fill('모두에게 추천하는 곡');
   await ui.getByRole('button', { name: '방 전체에 추천하기', exact: true }).click();
   await ui.getByText('지금 내가 추천하는 음악', { exact: true }).waitFor();
@@ -152,4 +162,16 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   await ui.locator('.history-row').waitFor();
   assert.equal(await ui.getByLabel('이름', { exact: true }).inputValue(), '입력 중인 이름');
   assert.equal(profileReads, 2, 'Retry loads history once without discarding profile edits');
+  holdAppRead = true;
+  await ui.evaluate(() => testStateListeners.forEach(listener => listener({ type: 'APP_STATE_CHANGED' })));
+  await expect.poll(() => Boolean(releaseAppRead)).toBe(true);
+  const changed = await fetch(base + '/v1/me', { method: 'PATCH', headers: { Authorization: `Bearer ${user.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: '새로운 서버 이름' }) });
+  assert.ok(changed.ok);
+  await ui.evaluate(() => testStateListeners.forEach(listener => listener({ type: 'APP_STATE_CHANGED' })));
+  await expect(ui.locator('.profile-head h2')).toHaveText('새로운 서버 이름');
+  const responses = await ui.evaluate(() => appReadResponses);
+  releaseAppRead();
+  await expect.poll(() => ui.evaluate(() => appReadResponses)).toBeGreaterThan(responses);
+  await expect(ui.locator('.profile-head h2')).toHaveText('새로운 서버 이름');
+  assert.equal(await ui.getByLabel('이름', { exact: true }).inputValue(), '입력 중인 이름', 'Late state responses preserve current server state and unsaved edits');
 });

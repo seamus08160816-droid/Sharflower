@@ -67,3 +67,15 @@ test('a timed out lookup cannot insert later or retry itself', async () => {
   assert.equal(f.actions.length, 0);
   assert.equal(f.context.window.__sharflowerQueueBusy, false);
 });
+
+test('YouTube Music album insertion preserves album order after the currently playing song', async () => {
+  const f = fixture();
+  f.app.networkManager.fetch = async (_path, data) => {
+    assert.equal(data.playlistId, 'OLAK5uy_example_album');
+    return { queueDatas: ['lmnopqrstuv', 'ZYXWVUTSRQP'].map(videoId => ({ content: { playlistPanelVideoRenderer: { videoId, selected: true } } })) };
+  };
+  const result = await vm.runInNewContext(`(${queueNextInPage.toString()})('OLAK5uy_example_album','${f.current}','album')`, f.context);
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(f.state.items.map(f.renderer).map(item => item.videoId), [f.current, 'lmnopqrstuv', 'ZYXWVUTSRQP', '12345678901']);
+  assert.equal(f.renderer(f.state.items[0]).selected, true);
+});

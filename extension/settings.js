@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, SONG_TITLE_LANGUAGES, musicItem, relativeTime } from './shared.js';
+import { DEFAULT_SETTINGS, SONG_TITLE_LANGUAGES, musicItem, relativeTime, PLATFORM_NAMES, platformOfUrl } from './shared.js';
 
 const app = document.querySelector('#app');
 let state = { settings: { ...DEFAULT_SETTINGS }, members: [] };
@@ -8,8 +8,11 @@ if (target) tab = 'profile';
 let historyType = 'all';
 let statusTimer;
 let renderRevision = 0;
+let refreshRevision = 0;
+let forceRefreshPending = false;
 let profileCache;
 let profileLoad;
+let profileView;
 const titles = { room: '나의 방', recommend: '곡 추천', profile: '프로필', settings: '설정' };
 const h = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text) e.textContent = text; return e; };
 async function request(type, values = {}) {
@@ -61,7 +64,11 @@ function field(form, label, options = {}) {
   const wrapper = h('label', 'field'); wrapper.append(h('span', '', label));
   const input = h(options.multiline ? 'textarea' : 'input');
   for (const [key, value] of Object.entries(options)) if (key !== 'multiline') input[key] = value;
-  input.addEventListener('input', () => { (input.closest('form') || form).dataset.dirty = 'true'; }); wrapper.append(input); form.append(wrapper); return input;
+  const markDirty = () => { (input.closest('form') || form).dataset.dirty = 'true'; };
+  input.addEventListener('input', markDirty);
+  // Keep the original file input alive while the native picker is open.
+  if (input.type === 'file') input.addEventListener('click', markDirty);
+  wrapper.append(input); form.append(wrapper); return input;
 }
 function toggle(container, title, description, checked, onChange, refreshOnChange = true) {
   const row = h('label', 'toggle-row'); const copy = h('span'); copy.append(h('strong', '', title), h('small', '', description));
@@ -88,7 +95,7 @@ function artwork(item) {
 }
 function musicCard(item) {
   const e = h('div', 'music-card'); const copy = h('div', 'music-copy');
-  copy.append(h('strong', '', item.title), h('small', '', `${item.artist || '아티스트 정보 없음'} · ${item.type === 'album' ? '앨범' : '곡'}`)); e.append(artwork(item), copy); return e;
+  copy.append(h('strong', '', item.title), h('small', '', `${item.artist || '아티스트 정보 없음'} · ${PLATFORM_NAMES[platformOfUrl(item.sourceUrl)] || ''} · ${item.type === 'album' ? '앨범' : '곡'}`)); e.append(artwork(item), copy); return e;
 }
 function setup() {
   app.innerHTML = '<div class="shell"><aside><div class="brand"><span class="brand-mark" aria-hidden="true">✳</span>sharflower</div><nav class="nav" aria-label="설정 메뉴"></nav></aside><main><header class="header"><h1></h1><span class="connection"></span></header><div id="pane"></div></main></div><div id="status" role="status" hidden></div>';
@@ -100,8 +107,16 @@ function setup() {
   }
 }
 async function refresh(force = false) {
-  state = await request('GET_APP');
+  forceRefreshPending ||= force;
+  const revision = ++refreshRevision;
+  const next = await request('GET_APP');
+  if (revision !== refreshRevision) return;
+  state = next;
+  force = forceRefreshPending; forceRefreshPending = false;
   renderHeader();
+  if (!force && tab === 'profile' && profileView?.form.isConnected && profileView.context === profileContext(target || state.self?.id)) {
+    profileView.update(); return;
+  }
   if (force || !document.querySelector('form[data-dirty="true"]')) await renderPane();
 }
 function renderHeader() {
@@ -172,7 +187,7 @@ function roomPane(pane) {
 function recommendPane(pane) {
   if (!state.self) return connectForm(pane);
   if (!state.room) { pane.append(h('p', 'empty', '먼저 방을 만들거나 친구의 방에 참여해 주세요.')); return; }
-  const intro = card('', true); intro.append(h('h3', '', '이 방의 모든 친구에게 보여요'), h('p', 'muted', '추천은 재생 중인 커버 옆에 살짝 겹쳐 보여요. 친구가 커버를 누르면 추천한 음악으로 이동해요.')); pane.append(intro);
+  const intro = card('', true); intro.append(h('h3', '', '이 방의 모든 친구에게 보여요'), h('p', 'muted', '추천은 재생 중인 커버 옆에 살짝 겹쳐 보여요. 친구가 커버를 누르면 플랫폼을 확인하고 음악을 열거나 같은 플랫폼의 다음 곡으로 추가할 수 있어요.')); pane.append(intro);
   const solo = !(state.members || []).some(member => member.id !== state.self.id);
   if (solo) intro.append(h('p', 'muted', '혼자 있어도 추천곡을 저장할 수 있어요. 나중에 들어오는 친구에게도 보여요.'));
   const savedNotice = () => notice(solo ? '추천곡을 저장했어요. 친구가 들어오면 함께 볼 수 있어요.' : '방의 모든 친구에게 추천했어요.');
@@ -185,16 +200,16 @@ function recommendPane(pane) {
   const now = card('내가 듣던 곡 추천하기');
   if (track) {
     now.append(musicCard(track)); now.append(button('이 곡을 방 전체에 추천', async () => { await api('/v1/recommendations', 'POST', { item: track, requestId: crypto.randomUUID() }); savedNotice(); }));
-  } else now.append(h('p', 'muted', '유튜브 뮤직에서 곡을 재생하면 바로 추천할 수 있어요.'));
+  } else now.append(h('p', 'muted', '지원하는 음악 웹 플레이어에서 곡을 재생하면 바로 추천할 수 있어요.'));
   pane.append(now);
   const form = h('form', 'card'); form.append(h('h3', '', '다른 곡이나 앨범 추천하기'));
-  const link = field(form, '유튜브 뮤직 링크', { type: 'url', required: true, placeholder: 'https://music.youtube.com/…' });
+  const link = field(form, '음악 링크', { type: 'url', required: true, placeholder: 'YouTube Music, Spotify, Apple Music 링크' });
   const title = field(form, '곡·앨범 이름', { required: true, maxLength: 200 });
   const artist = field(form, '아티스트', { maxLength: 200 });
   const typeLabel = h('label', 'field'); typeLabel.append(h('span', '', '종류'));
   const type = h('select'); for (const [value, label] of [['track', '곡'], ['album', '앨범']]) { const option = h('option', '', label); option.value = value; type.append(option); } typeLabel.append(type); form.append(typeLabel);
   const details = h('details'); details.append(h('summary', '', '커버 이미지 추가 (선택)'));
-  const cover = field(details, '유튜브 뮤직 커버 이미지 주소', { type: 'url', placeholder: '커버가 없으면 기본 이미지를 사용해요.' }); form.append(details);
+  const cover = field(details, '커버 이미지 주소', { type: 'url', placeholder: '커버가 없으면 기본 이미지를 사용해요.' }); form.append(details);
   const actions = h('div', 'actions'); const submit = button('방 전체에 추천하기'); submit.type = 'submit'; actions.append(submit); form.append(actions);
   form.addEventListener('submit', event => { event.preventDefault(); task(async () => {
     const item = musicItem({ type: type.value, title: title.value, artist: artist.value, sourceUrl: link.value, coverUrl: cover.value });
@@ -213,11 +228,16 @@ async function profilePane(pane, revision) {
     user = profile.user;
   }
   // The latest room snapshot is enough to open the editor while history loads.
-  const head = h('div', 'profile-head'); const info = h('div'); info.append(h('h2', '', user.displayName), h('p', 'muted', user.lastActiveAt ? `최근 활동 ${relativeTime(user.lastActiveAt)}` : user.shareLastActive ? '활동 기록 없음' : '최근 활동 비공개'));
+  const head = h('div', 'profile-head'); const info = h('div');
+  const heading = h('h2', '', user.displayName);
+  const activityText = value => value.lastActiveAt ? `최근 활동 ${relativeTime(value.lastActiveAt)}` : value.shareLastActive ? '활동 기록 없음' : '최근 활동 비공개';
+  const activity = h('p', 'muted', activityText(user)); info.append(heading, activity);
   head.append(face(user), info); pane.append(head);
+  let editor, nameInput;
   if (own) {
     const form = h('form', 'card'); form.append(h('h3', '', '나의 프로필'));
     const name = field(form, '이름', { value: user.displayName, maxLength: 30, required: true });
+    editor = form; nameInput = name;
     const photo = field(form, '프로필 사진', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
     const save = button('프로필 저장', null, 'secondary'); save.type = 'submit'; const actions = h('div', 'actions'); actions.append(save); form.append(actions);
     form.addEventListener('submit', event => { event.preventDefault(); task(async () => {
@@ -235,15 +255,21 @@ async function profilePane(pane, revision) {
   }
   const history = card('추천 이력');
   const filters = h('div', 'filter');
-  for (const [value, label] of [['all', '전체'], ['track', '곡'], ['album', '앨범']]) filters.append(button(label, () => { historyType = value; return render(); }, value === historyType ? 'active' : '', false));
+  for (const [value, label] of [['all', '전체'], ['track', '곡'], ['album', '앨범']]) filters.append(button(label, () => {
+    historyType = value;
+    [...filters.children].forEach((item, index) => item.classList.toggle('active', ['all', 'track', 'album'][index] === value));
+    return showHistory();
+  }, value === historyType ? 'active' : '', false));
   history.append(filters);
   const contents = h('div'); history.append(contents);
   pane.append(history);
+  let historyRevision = 0;
   async function showHistory(force = false) {
+    const historyRequest = ++historyRevision;
     contents.replaceChildren(h('p', 'empty', '추천 이력을 불러오고 있어요.'));
     try {
       const profile = await loadProfile(userId, force);
-      if (!current() || !contents.isConnected) return;
+      if (!current() || !contents.isConnected || historyRequest !== historyRevision) return;
       contents.replaceChildren();
       const items = profile.history.filter(item => historyType === 'all' || item.item.type === historyType);
       if (!items.length) contents.append(h('p', 'empty', '아직 추천한 음악이 없어요.'));
@@ -253,10 +279,21 @@ async function profilePane(pane, revision) {
         const time = h('time', '', relativeTime(entry.createdAt)); time.title = new Date(entry.createdAt).toLocaleString(); link.append(artwork(entry.item), copy, time); contents.append(link);
       }
     } catch (error) {
-      if (!current() || !contents.isConnected) return;
+      if (!current() || !contents.isConnected || historyRequest !== historyRevision) return;
       contents.replaceChildren(h('p', 'empty', `추천 이력을 불러오지 못했어요. ${error.message}`),
         button('추천 이력 다시 불러오기', () => showHistory(true), 'secondary', false));
     }
+  }
+  if (own) {
+    let avatar = user.avatarUrl, recommendation = user.recommendation?.id;
+    profileView = { context, form: editor, reloadHistory: () => showHistory(), update() {
+      if (!current()) return;
+      const latest = state.self;
+      heading.textContent = latest.displayName; activity.textContent = activityText(latest);
+      if (latest.avatarUrl !== avatar) { avatar = latest.avatarUrl; head.firstElementChild.replaceWith(face(latest)); }
+      if (editor.dataset.dirty !== 'true' && document.activeElement !== nameInput) nameInput.value = latest.displayName;
+      if (latest.recommendation?.id !== recommendation) { recommendation = latest.recommendation?.id; showHistory(); }
+    } };
   }
   await showHistory();
 }
@@ -279,13 +316,13 @@ function settingsPane(pane) {
     catch (error) { language.value = state.settings.songTitleLanguage; throw error; }
     notice('내 곡명 공유 언어를 저장했어요.');
   }, language));
-  const help = h('p', 'muted', '내가 듣는 곡을 이 언어로 가져와 친구들에게도 그대로 공유해요. 해당 언어의 제목이 없거나 불러오지 못하면 기존 곡명을 유지해요. 친구의 곡명은 그 친구가 선택한 언어로 보여요.');
+  const help = h('p', 'muted', 'YouTube Music에서 듣는 곡을 이 언어로 가져와 친구들에게도 그대로 공유해요. 해당 언어의 제목이 없거나 불러오지 못하면 기존 곡명을 유지해요. 친구의 곡명은 그 친구가 선택한 언어로 보여요.');
   help.id = 'song-title-language-help';
   label.append(language); music.append(label, help); pane.append(music);
   const sharing = card('음악과 활동 공유');
   toggle(sharing, '내 재생 정보 공유', '같은 방 친구들에게 내가 듣는 음악을 보여줘요.', state.settings.sharePlayback, value => request('UPDATE_SETTINGS', { patch: { sharePlayback: value } }));
   toggle(sharing, '최근 활동 공개', '프로필에서 마지막 활동 시간을 보여줘요.', state.settings.shareLastActive, value => request('UPDATE_SETTINGS', { patch: { shareLastActive: value } })); pane.append(sharing);
-  const access = card('웹사이트 표시 권한'); access.append(h('p', 'muted', '유튜브 뮤직 외의 웹페이지에서도 음악을 보려면 표시 권한을 허용해 주세요. Chrome 내부 페이지에는 표시되지 않아요.'));
+  const access = card('웹사이트 표시 권한'); access.append(h('p', 'muted', '음악 사이트 외의 웹페이지에서도 음악을 보려면 표시 권한을 허용해 주세요. Chrome 내부 페이지에는 표시되지 않아요.'));
   access.append(button('웹사이트 표시 허용', async () => {
     const granted = await chrome.permissions.request({ origins: ['http://*/*', 'https://*/*'] });
     if (!granted) throw new Error('허용된 웹사이트에서만 표시할 수 있어요.');
@@ -295,7 +332,8 @@ function settingsPane(pane) {
   const sites = field(form, '사이트 주소를 한 줄에 하나씩 입력하세요', { multiline: true, value: state.settings.hiddenSites.join('\n'), rows: 3, placeholder: 'example.com' });
   const save = button('저장', null, 'secondary'); save.type = 'submit'; const actions = h('div', 'actions'); actions.append(save); form.append(actions);
   form.addEventListener('submit', event => { event.preventDefault(); task(async () => { await request('UPDATE_SETTINGS', { patch: { hiddenSites: sites.value.split('\n').map(value => value.trim()).filter(Boolean) } }); form.dataset.dirty = 'false'; notice('표시 설정을 저장했어요.'); }, save); }); pane.append(form);
-  const connection = card('공유 서버'); connection.append(h('p', 'muted', state.settings.serverUrl), button('유튜브 뮤직 열기', () => chrome.tabs.create({ url: 'https://music.youtube.com/' }), 'text'));
+  const connection = card('공유 서버'); connection.append(h('p', 'muted', state.settings.serverUrl));
+  for (const [name, url] of [['YouTube Music', 'https://music.youtube.com/'], ['Spotify', 'https://open.spotify.com/'], ['Apple Music', 'https://music.apple.com/']]) connection.append(button(`${name} 열기`, () => chrome.tabs.create({ url }), 'text'));
   if (!state.self) connectForm(pane);
   else {
     if (state.settings.serverUrl !== DEFAULT_SETTINGS.serverUrl) connection.append(button('공용 서버로 연결', () => { pane.replaceChildren(); connectForm(pane, DEFAULT_SETTINGS.serverUrl); }, 'secondary', false));
@@ -305,6 +343,7 @@ function settingsPane(pane) {
 }
 async function renderPane() {
   const revision = ++renderRevision;
+  profileView = null;
   const pane = document.querySelector('#pane'); pane.replaceChildren();
   try {
     if (tab === 'profile') await profilePane(pane, revision);
@@ -316,4 +355,9 @@ async function renderPane() {
 setup();
 refresh().catch(error => notice(error.message, true));
 chrome.runtime.onMessage.addListener(message => { if (message.type === 'APP_STATE_CHANGED') refresh().catch(() => {}); });
-setInterval(() => { if (tab === 'profile' && !document.querySelector('form[data-dirty="true"]')) renderPane(); }, 30_000);
+setInterval(() => {
+  if (tab !== 'profile') return;
+  if (profileView?.form.isConnected && profileView.context === profileContext(target || state.self?.id)) {
+    profileView.update(); profileView.reloadHistory();
+  } else if (!document.querySelector('form[data-dirty="true"]')) renderPane();
+}, 30_000);
