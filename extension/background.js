@@ -212,6 +212,15 @@ async function handle(message, sender) {
     }
     schedulePublish(); await broadcast(); return null;
   }
+  if (message.type === 'FOCUS_MUSIC_SOURCE') {
+    const source = chooseSource();
+    const tab = source ? await chrome.tabs.get(representativeId).catch(() => null) : null;
+    if (!musicTab(tab?.url)) throw new Error('연결된 유튜브 뮤직 탭이 없습니다. 유튜브 뮤직을 열고 음악을 재생해 주세요.');
+    const window = await chrome.windows.get(tab.windowId);
+    await chrome.tabs.update(tab.id, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true, ...(window.state === 'minimized' ? { state: 'normal' } : {}) });
+    return null;
+  }
   if (message.type === 'OPEN_MUSIC') {
     const url = new URL(message.url);
     const item = musicItem({ sourceUrl: url.href, title: '음악', type: url.pathname === '/watch' ? 'track' : 'album' });

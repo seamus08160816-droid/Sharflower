@@ -30,6 +30,7 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
   context.setDefaultTimeout(10_000);
   await context.route('https://music.youtube.com/**', route => {
     const url = new URL(route.request().url());
+    if (url.searchParams.has('sf-overlay-only')) return route.fulfill({ contentType: 'text/html', body: '<title>탭 이동 검증</title><p>재생하지 않는 유튜브 뮤직 탭</p>' });
     if (url.searchParams.has('hl')) {
       const title = { ko: '첫 번째 곡', en: 'First song', ja: '最初の曲' }[url.searchParams.get('hl')];
       return route.fulfill({ contentType: 'text/html', body: `<meta property="og:url" content="https://music.youtube.com/watch?v=${url.searchParams.get('v')}"><meta property="og:title" content="${title}">` });
@@ -66,6 +67,26 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
   assert.ok(initial.room.id);
   const selfId = initial.self.id;
   const own = music.locator(`#sharflower-root [data-user-id="${selfId}"]`);
+  await music.bringToFront();
+  await expect(own.locator('.bubble')).toHaveText('첫 번째 곡');
+  const sourceTab = await settings.evaluate(async () => (await chrome.tabs.query({ url: 'https://music.youtube.com/*' })).find(tab => tab.url.includes('v=fixture0001')));
+  const marker = await music.evaluate(() => { window.focusSourceMarker = crypto.randomUUID(); return window.focusSourceMarker; });
+  const observerPage = context.waitForEvent('page');
+  await settings.evaluate(() => chrome.windows.create({ url: 'https://music.youtube.com/?sf-overlay-only=1', focused: true }));
+  const observer = await observerPage;
+  const observerOwn = observer.locator(`#sharflower-root [data-user-id="${selfId}"]`);
+  const tabCount = await settings.evaluate(async () => (await chrome.tabs.query({})).length);
+  for (const selector of ['.bubble', '.main-cover']) {
+    await observer.bringToFront();
+    await observerOwn.locator(selector).click();
+    await expect.poll(() => settings.evaluate(async id => (await chrome.tabs.get(id)).active, sourceTab.id)).toBe(true);
+    await expect.poll(() => settings.evaluate(async id => (await chrome.windows.get(id)).focused, sourceTab.windowId)).toBe(true);
+    assert.equal(await settings.evaluate(async () => (await chrome.tabs.query({})).length), tabCount, 'own song clicks never create tabs');
+    assert.equal(await music.evaluate(() => window.focusSourceMarker), marker, 'source document is never reloaded');
+    assert.equal(await music.evaluate(() => fixture.paused), false, 'playback continues in the existing source');
+  }
+  await observer.close();
+  await settings.bringToFront();
   const api = async (path, token, method = 'GET', body) => {
     const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
     const data = await response.json(); assert.ok(response.ok, data.error); return data;

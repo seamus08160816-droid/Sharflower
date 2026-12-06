@@ -7,6 +7,8 @@ test('extension worker routes own controls, rejects stale source reports, and ke
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const storage = {}; const listeners = []; const delivered = [];
   const injected = []; let queueResult = { ok: true }; let queueHold; let musicUrl = 'https://music.youtube.com/';
+  const updatedTabs = [], updatedWindows = [], createdTabs = [];
+  let windowState = 'maximized'; let sourceClosed = false;
   const fetchActual = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const address = new URL(url);
@@ -29,9 +31,14 @@ test('extension worker routes own controls, rejects stale source reports, and ke
       async get() { return storage; }, async set(value) { Object.assign(storage, value); }
     } },
     alarms: { async create() {}, onAlarm: event() },
-    windows: { async getLastFocused() { return { id: 1, focused: true }; }, onFocusChanged: event() },
+    windows: {
+      async getLastFocused() { return { id: 1, focused: true }; },
+      async get(id) { return { id, state: windowState }; },
+      async update(id, patch) { updatedWindows.push({ id, patch }); }, onFocusChanged: event()
+    },
     tabs: {
-      async get(id) { return { id, url: id === 1 ? musicUrl : 'https://example.com/' }; },
+      async get(id) { if (id === 1 && sourceClosed) throw new Error('Tab closed'); return { id, windowId: 1, url: id === 1 ? musicUrl : 'https://example.com/' }; },
+      async update(id, patch) { updatedTabs.push({ id, patch }); },
       async query(query) {
         const tabs = [
           { id: 1, windowId: 1, active: false, url: 'https://music.youtube.com/' },
@@ -42,7 +49,7 @@ test('extension worker routes own controls, rejects stale source reports, and ke
         return query.active ? tabs.filter(tab => tab.active) : tabs;
       },
       async sendMessage(tabId, message, options) { delivered.push({ tabId, message, options }); return { ok: true }; },
-      async create() {}, onActivated: event(), onRemoved: event(), onUpdated: event()
+      async create(options) { createdTabs.push(options); }, onActivated: event(), onRemoved: event(), onUpdated: event()
     },
     runtime: {
       getURL: path => extensionUrl + path,
@@ -77,12 +84,23 @@ test('extension worker routes own controls, rejects stale source reports, and ke
   await send({ type: 'UPDATE_SETTINGS', patch: { hiddenSites: [] } });
   assert.equal(result.data.settings.sharePlayback, true, 'new accounts start sharing even when connected to an older server');
   assert.equal((await send({ type: 'QUEUE_NEXT', url: 'https://music.youtube.com/watch?v=lmnopqrstuv' })).ok, false, 'queueing needs a connected music source');
+  assert.equal((await send({ type: 'FOCUS_MUSIC_SOURCE' })).ok, false, 'no connected source means no new tab');
   await send({ type: 'UPDATE_SETTINGS', patch: { sharePlayback: false } });
   assert.equal(storage.access, 'TRUSTED_CONTEXTS');
   const track = { type: 'track', title: 'Own music', artist: 'Artist', sourceUrl: 'https://music.youtube.com/watch?v=abcdefghijk', coverUrl: '' };
   const source = { url: 'https://music.youtube.com/watch?v=abcdefghijk', tab: { id: 1 }, frameId: 0, documentId: 'source-document' };
   result = await send({ type: 'SOURCE_REPORT', data: { sequence: 2, state: 'playing', track, capabilities: { play: true, previous: true, next: true } } }, source);
   assert.equal(result.ok, true);
+  assert.equal((await send({ type: 'FOCUS_MUSIC_SOURCE' })).ok, true);
+  assert.deepEqual(updatedTabs.at(-1), { id: 1, patch: { active: true } }, 'activate the source without navigating its URL');
+  assert.deepEqual(updatedWindows.at(-1), { id: 1, patch: { focused: true } }, 'preserve a maximized window');
+  windowState = 'minimized';
+  assert.equal((await send({ type: 'FOCUS_MUSIC_SOURCE' })).ok, true);
+  assert.deepEqual(updatedWindows.at(-1), { id: 1, patch: { focused: true, state: 'normal' } });
+  sourceClosed = true;
+  assert.equal((await send({ type: 'FOCUS_MUSIC_SOURCE' })).ok, false, 'do not replace a closed source with a new tab');
+  sourceClosed = false;
+  assert.equal(createdTabs.length, 0);
   const ownState = (await send({ type: 'GET_APP' })).data;
   assert.equal(ownState.self.playback.track.title, 'Own music');
   assert.equal(ownState.settings.sharePlayback, false, 'own playback works while sharing is disabled');
@@ -116,6 +134,9 @@ test('extension worker routes own controls, rejects stale source reports, and ke
   queueResult = { ok: false, error: '재생목록 연결 실패' };
   assert.equal((await send({ type: 'QUEUE_NEXT', url: 'https://music.youtube.com/watch?v=lmnopqrstuv' })).error, '재생목록 연결 실패');
   musicUrl = 'https://example.com/';
+  const focusedCount = updatedTabs.length;
+  assert.equal((await send({ type: 'FOCUS_MUSIC_SOURCE' })).ok, false);
+  assert.equal(updatedTabs.length, focusedCount, 'never activate a source after it navigates away from YouTube Music');
   const injectionCount = injected.length;
   assert.equal((await send({ type: 'QUEUE_NEXT', url: 'https://music.youtube.com/watch?v=lmnopqrstuv' })).ok, false);
   assert.equal(injected.length, injectionCount, 'never inject a queue command after the music tab navigates away');

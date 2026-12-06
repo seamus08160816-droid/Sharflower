@@ -31,6 +31,8 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   const rec = friend.locator('.recommended'); const recBox = await rec.boundingBox();
   assert.ok(recBox.x < cover.x && recBox.y < cover.y, 'recommended cover sits diagonally behind the current cover');
   assert.ok(Number(await rec.evaluate(e => getComputedStyle(e).opacity)) < .5);
+  await own.locator('.bubble').click();
+  assert.match(await page.locator('#activity').textContent(), /연결된 유튜브 뮤직 탭으로 이동/);
   await rec.click({ position: { x: 8, y: 15 } });
   assert.match(await page.locator('#activity').textContent(), /Afterglow/);
   assert.equal(await friend.locator('.main-cover').getAttribute('href'), 'https://music.youtube.com/watch?v=demo0000001');

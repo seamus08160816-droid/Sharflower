@@ -15,7 +15,8 @@
   const overlay = new SharflowerOverlay({ onAction: async (action, data) => {
     if (action === 'music') {
       const song = songs.find(song => song.sourceUrl === data.url); activity(`음악 페이지 열기 · ${song?.title || data.url}`);
-    } else if (action === 'queue-next') {
+    } else if (action === 'focus-source') activity('연결된 유튜브 뮤직 탭으로 이동 · 미리보기');
+    else if (action === 'queue-next') {
       const index = songs.findIndex(song => song.sourceUrl === data.url);
       if (index < 0) throw new Error('추가할 곡을 확인해 주세요.');
       nextSongIndex = index; activity(`내 다음 곡으로 추가 · ${songs[index].title}`);
