@@ -3,3 +3,9 @@
 body[data-popup]{width:400px;min-height:540px;max-height:600px;overflow:auto}.shell:has(.popup-marker){margin:0}body[data-popup] .shell{display:block;margin:0;padding:23px 22px 10px}body[data-popup] .brand{font-size:19px}body[data-popup] .nav{flex-direction:row;margin:20px -2px 24px;gap:2px;border-bottom:1px solid var(--line);padding-bottom:9px}body[data-popup] .nav button{flex:1;text-align:center;font-size:11px;padding:7px 5px;border-radius:8px}body[data-popup] .nav-icon{display:none}body[data-popup] h1{font-size:20px}body[data-popup] .card{padding:18px;border-radius:14px;margin-bottom:14px}body[data-popup] .header{margin-bottom:18px}body[data-popup] .split{grid-template-columns:1fr}body[data-popup] .connection{font-size:10px}
 @media(max-width:700px){body:not([data-popup]) .shell{display:block;margin:30px auto;max-width:560px;padding:0 20px}body:not([data-popup]) .nav{flex-direction:row;margin:20px 0 30px}body:not([data-popup]) .nav button{flex:1;text-align:center;padding:9px 5px;font-size:12px}body:not([data-popup]) .nav-icon{display:none}.split{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.reaction-history-group{padding:8px 0 14px;border-bottom:1px solid var(--line,#e9e3cd)}
+.reaction-history-group:last-child{border-bottom:0}.reaction-history-group .history-row{border-bottom:0;padding-bottom:6px}
+.reaction-people{list-style:none;margin:0;padding:0 0 0 56px;display:grid;gap:8px;font-size:14px}
+.reaction-people li{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.reaction-people time{font-size:12px;color:var(--muted,#8b8168);white-space:nowrap}
+@media(max-width:480px){.reaction-people{padding-left:0}}

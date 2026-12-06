@@ -20,6 +20,46 @@ let representativeId;
 let retryDelay = 1000;
 let polling;
 let queueBusy = false;
+let reactionFeed;
+let reactionStateTimer;
+const seenReactions = new Set();
+const reactionKey = value => `${settings.serverUrl}:${value.self?.id || ''}:${value.room?.id || ''}`;
+async function receiveReactions(events) {
+  const key = reactionKey(snapshot);
+  const accepted = [];
+  for (const event of events || []) {
+    if (!event?.id || event.roomId !== snapshot.room?.id || seenReactions.has(event.id) ||
+      !['heart', 'exclamation', 'firework', 'victory', 'laugh'].includes(event.emoji)) continue;
+    try { musicItem(event.item); } catch { continue; }
+    seenReactions.add(event.id); accepted.push(event);
+    if (seenReactions.size > 2000) seenReactions.delete(seenReactions.values().next().value);
+    if (event.recipientId === snapshot.self?.id) snapshot.self.receivedReactionVersion = Math.max(snapshot.self.receivedReactionVersion || 0, event.sequence);
+  }
+  if (!accepted.length) return;
+  const active = await activeTabIds(), tabs = await chrome.tabs.query({});
+  if (key !== reactionKey(snapshot)) return;
+  await Promise.allSettled(tabs.filter(tab => isVisible(tab, active)).map(tab => chrome.tabs.sendMessage(tab.id,
+    { type: 'REACTION_EVENTS', events: accepted }, { frameId: 0 })));
+  chrome.runtime.sendMessage({ type: 'REACTION_EVENTS', events: accepted }).catch(() => {});
+  if (!reactionStateTimer) reactionStateTimer = setTimeout(() => {
+    reactionStateTimer = null;
+    chrome.storage.local.set({ snapshot }).then(broadcast).catch(() => {});
+  }, 700);
+}
+async function pullReactions() {
+  const feed = reactionFeed;
+  if (!feed?.roomId || feed.pending || feed.cursor >= (snapshot.room?.reactionCursor || 0)) return;
+  feed.pending = true;
+  try {
+    for (let page = 0; page < 5; page++) {
+      const result = await api(`/v1/reactions?roomId=${encodeURIComponent(feed.roomId)}&after=${feed.cursor}`);
+      if (reactionFeed !== feed) return;
+      await receiveReactions(result.events);
+      feed.cursor = result.cursor;
+      if (!result.hasMore) break;
+    }
+  } finally { feed.pending = false; }
+}
 const songTitles = createSongTitles({ onChange: language => {
   if (settings.songTitleLanguage === language) { schedulePublish(); broadcast().catch(() => {}); }
 } });
@@ -79,11 +119,18 @@ async function broadcast() {
 }
 async function acceptSnapshot(value) {
   if (!value?.self) return;
+  if (value.self.id === snapshot.self?.id) value.self.receivedReactionVersion = Math.max(value.self.receivedReactionVersion || 0, snapshot.self.receivedReactionVersion || 0);
+  const key = reactionKey(value);
+  if (reactionFeed?.key !== key) {
+    reactionFeed = { key, roomId: value.room?.id, cursor: value.room?.reactionCursor || 0 };
+    seenReactions.clear();
+  }
   snapshot = value;
   settings.sharePlayback = value.self.sharePlayback;
   settings.shareLastActive = value.self.shareLastActive;
   await chrome.storage.local.set({ snapshot, settings });
   await broadcast();
+  await pullReactions();
 }
 function connect() {
   if (!token || polling || socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) return;
@@ -124,7 +171,7 @@ function connect() {
         if (!heartbeat) heartbeat = setInterval(() => {
           if (current.readyState === WebSocket.OPEN) current.send(JSON.stringify({ type: 'ping' }));
         }, 20_000);
-      }
+      } else if (message.type === 'reaction') receiveReactions([message.data]).catch(() => {});
     } catch { /* Ignore malformed state rather than rendering untrusted markup. */ }
   };
   current.onerror = () => {};
@@ -171,8 +218,8 @@ async function restoreMusicSources(inject = false) {
   await Promise.allSettled(tabs.filter(tab => musicTab(tab.url)).map(async tab => {
     if (inject) {
       const youtube = platformOfUrl(tab.url) === 'youtube-music';
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: [youtube ? 'music-bridge.js' : 'web-music-bridge.js'] });
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [youtube ? 'music-source.js' : 'web-music-source.js', 'overlay.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: youtube ? ['music-bridge.js'] : ['spotify-track.js', 'web-music-bridge.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: youtube ? ['music-source.js', 'overlay.js'] : ['spotify-track.js', 'web-music-source.js', 'overlay.js'] });
     }
     await chrome.tabs.sendMessage(tab.id, { type: 'SOURCE_REFRESH' }, { frameId: 0 });
   }));
@@ -184,16 +231,31 @@ const ready = (async () => {
   if (!Object.hasOwn(SONG_TITLE_LANGUAGES, settings.songTitleLanguage)) settings.songTitleLanguage = DEFAULT_SETTINGS.songTitleLanguage;
   token = credentials[settings.serverUrl] || null;
   snapshot = saved.snapshot || snapshot; lastOwnTrack = saved.lastOwnTrack || null;
+  reactionFeed = { key: reactionKey(snapshot), roomId: snapshot.room?.id, cursor: snapshot.room?.reactionCursor || 0 };
   await chrome.alarms.create('sharflower-reconnect', { periodInMinutes: .5 });
   connect();
 })();
 ready.then(() => restoreMusicSources()).catch(() => {});
 
-function trustedUI(sender) { return !sender.tab && sender.url?.startsWith(chrome.runtime.getURL('')) || sender.url?.startsWith(chrome.runtime.getURL('settings.html')); }
+function trustedUI(sender) {
+  try {
+    const url = new URL(sender.url);
+    return url.href.startsWith(chrome.runtime.getURL('')) && (!sender.tab || ['/settings.html', '/floating.html'].includes(url.pathname));
+  } catch { return false; }
+}
 async function handle(message, sender) {
   await ready;
   if (message.type === 'GET_OVERLAY') {
     const active = await activeTabIds(); return { ...overlayState(), active: isVisible(sender.tab, active) };
+  }
+  if (message.type === 'SEND_REACTION') {
+    if (sender.tab && sender.frameId !== 0) throw new Error('반응을 보낼 수 없는 화면입니다.');
+    const friend = snapshot.members?.find(member => member.id === message.recipientId && member.id !== snapshot.self?.id);
+    if (!friend || !snapshot.room || message.roomId !== snapshot.room.id || !friend.playback?.track ||
+      musicLink(message.sourceUrl).sourceUrl !== friend.playback.track.sourceUrl) throw new Error('친구의 곡이 변경되었습니다. 다시 선택해 주세요.');
+    const result = await api('/v1/reactions', { method: 'POST', body: { roomId: snapshot.room.id,
+      recipientId: friend.id, sourceUrl: friend.playback.track.sourceUrl, emoji: message.emoji, requestId: crypto.randomUUID() } });
+    await receiveReactions([result.event]); return null;
   }
   if (message.type === 'SOURCE_REPORT') {
     if (sender.frameId !== 0 || !musicTab(sender.url) || !sender.tab?.id) throw new Error('유효하지 않은 재생 소스입니다.');
@@ -279,6 +341,15 @@ async function handle(message, sender) {
     return null;
   }
   if (!trustedUI(sender)) throw new Error('설정창에서 실행해 주세요.');
+  if (message.type === 'OPEN_FLOATING') {
+    const url = chrome.runtime.getURL('floating.html');
+    const tab = (await chrome.tabs.query({})).find(tab => tab.url === url);
+    if (tab) {
+      await chrome.windows.update(tab.windowId, { focused: true });
+      await chrome.tabs.update(tab.id, { active: true });
+    } else await chrome.tabs.create({ url });
+    return null;
+  }
   if (message.type === 'GET_APP') return { ...overlayState(), source: songTitles.get(chooseSource()?.track || null, settings.songTitleLanguage) };
   if (message.type === 'CONNECT') {
     const url = serverAddress(message.serverUrl);
@@ -315,7 +386,8 @@ async function handle(message, sender) {
   }
   if (message.type === 'REFRESH_PERMISSION') { await registerOverlay(); await broadcast(); return null; }
   if (message.type === 'API') {
-    if (!/^\/v1\/(rooms(?:\/join|\/leave|\/current)?|recommendations(?:\/[\w-]+)?|profiles\/[\w-]+|me)$/.test(message.path)) throw new Error('허용되지 않은 요청입니다.');
+    const receivedRead = /^\/v1\/reactions\/received(?:\?before=\d{1,15})?$/.test(message.path) && (!message.method || message.method === 'GET');
+    if (!receivedRead && !/^\/v1\/(rooms(?:\/join|\/leave|\/current)?|recommendations(?:\/[\w-]+)?|profiles\/[\w-]+|me)$/.test(message.path)) throw new Error('허용되지 않은 요청입니다.');
     const result = await api(message.path, { method: message.method || 'GET', body: message.body });
     // Reading a profile must not announce a state change and trigger another read.
     if (!message.method || message.method === 'GET') return result;
@@ -333,7 +405,7 @@ async function handle(message, sender) {
   throw new Error('지원하지 않는 요청입니다.');
 }
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message.type === 'APP_STATE_CHANGED' || message.type === 'OVERLAY_STATE') return;
+  if (message.type === 'APP_STATE_CHANGED' || message.type === 'OVERLAY_STATE' || message.type === 'REACTION_EVENTS') return;
   handle(message, sender).then(data => respond({ ok: true, data })).catch(error => respond({ ok: false, error: error.message }));
   return true;
 });

@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer, WebSocket } from 'ws';
 import { musicItem, safeImage } from '../extension/shared.js';
+import { readFileSync } from 'node:fs';
+import { reactionRoute } from './reactions.js';
 import packageInfo from '../package.json' with { type: 'json' };
 
 const scrypt = promisify(scryptCallback);
@@ -57,6 +59,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     CREATE TABLE IF NOT EXISTS recommendations (id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id) ON DELETE SET NULL, sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, item TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS requests (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL, result_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(user_id, key));
     CREATE INDEX IF NOT EXISTS recommendations_room ON recommendations(room_id, sender_id, active, created_at);`);
+  db.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0001_reactions.sql', import.meta.url), 'utf8').replaceAll('CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS ').replaceAll('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS '));
   const one = (sql, ...params) => db.prepare(sql).get(...params);
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const run = (sql, ...params) => db.prepare(sql).run(...params);
@@ -68,10 +71,10 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     try { const result = fn(); db.exec('COMMIT'); return result; }
     catch (error) { db.exec('ROLLBACK'); throw error; }
   }
-  function throttle(key, max = 90) {
+  function throttle(key, max = 90, period = 60_000) {
     const now = clock();
     let counter = limits.get(key);
-    if (!counter || counter.until <= now) { counter = { count: 0, until: now + 60_000 }; limits.set(key, counter); }
+    if (!counter || counter.until <= now) { counter = { count: 0, until: now + period }; limits.set(key, counter); }
     if (++counter.count > max) fail(429, '잠시 후 다시 시도해 주세요.');
   }
   function originAllowed(origin) {
@@ -94,6 +97,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     const playback = one('SELECT * FROM playback WHERE user_id = ?', user.id);
     const joined = roomId && one('SELECT joined_at FROM members WHERE room_id = ? AND user_id = ?', roomId, user.id);
     return {
+      ...(self ? { receivedReactionVersion: one('SELECT COALESCE(MAX(seq), 0) AS version FROM reactions WHERE recipient_id = ?', user.id).version } : {}),
       id: user.id, displayName: user.name, avatarUrl: user.avatar,
       online: online(user.id), joinedAt: joined?.joined_at || 0,
       lastActiveAt: user.share_activity || self ? user.last_active : null,
@@ -108,7 +112,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     if (!user) return null;
     const room = currentRoom(userId);
     return { self: member(user, room?.id, true),
-      room: room ? { id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
+      room: room ? { reactionCursor: one('SELECT COALESCE(MAX(seq), 0) AS cursor FROM reactions WHERE room_id = ?', room.id).cursor, id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
       members: room ? all('SELECT users.* FROM users JOIN members ON members.user_id = users.id WHERE members.room_id = ? ORDER BY members.joined_at', room.id).map(u => member(u, room.id)) : [],
       serverTime: clock() };
   }
@@ -149,14 +153,15 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
         res.writeHead(204, { 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS' });
         return res.end();
       }
-      const path = new URL(req.url, 'http://localhost').pathname;
+      const url = new URL(req.url, 'http://localhost'), path = url.pathname;
+      const reactionPost = req.method === 'POST' && path === '/v1/reactions';
       if (req.method === 'GET' && path === '/health') return json(200, { ok: true, service: 'sharflower', version: packageInfo.version });
       if (req.method === 'GET' && assets.has(path)) {
         const [file, mime] = assets.get(path);
         res.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8`, 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'" });
         return res.end(await readFile(new URL(`../${file}`, import.meta.url)));
       }
-      throttle(`ip:${req.socket.remoteAddress}`, 180);
+      if (!reactionPost) throttle(`ip:${req.socket.remoteAddress}`, 180);
       const body = ['POST', 'PATCH'].includes(req.method) ? await bodyOf(req) : {};
       if (req.method === 'POST' && path === '/v1/session') {
         throttle(`session:${req.socket.remoteAddress}`, 10);
@@ -169,7 +174,13 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
       }
       const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
       const { user_id: userId } = authenticate(token);
-      throttle(`user:${userId}`);
+      if (!reactionPost) throttle(`user:${userId}`);
+      else throttle(`reaction-ip:${req.socket.remoteAddress}`, 1200);
+      const reaction = await reactionRoute({ url, method: req.method, body, userId, one, all, run, throttle, now: clock(), newId: randomUUID, emit(event) {
+        const data = JSON.stringify({ type: 'reaction', data: event });
+        for (const id of memberIds(event.roomId)) for (const ws of sockets.get(id) || []) if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      } });
+      if (reaction) return json(reaction.status, reaction.data);
       if (req.method === 'GET' && path === '/v1/state') return json(200, snapshot(userId));
       if (req.method === 'PATCH' && path === '/v1/me') {
         const user = one('SELECT * FROM users WHERE id = ?', userId);
@@ -184,6 +195,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
       }
       if (req.method === 'DELETE' && path === '/v1/me') {
         const ids = leave(userId);
+        run("UPDATE reactions SET sender_name = '탈퇴한 사용자' WHERE sender_id = ?", userId);
         run('DELETE FROM users WHERE id = ?', userId);
         for (const ws of sockets.get(userId) || []) ws.close(4001, 'Account removed');
         broadcast(ids.filter(id => id !== userId)); return json(200, { ok: true });

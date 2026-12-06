@@ -1,3 +1,4 @@
+import { reactionRoute } from './reactions.js';
 import { musicItem, safeImage } from './music.js';
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 
@@ -43,7 +44,7 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
     }
     if (method === 'OPTIONS') { headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type'); headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS'); return new Response(null, { status: 204, headers }); }
     if (method === 'GET' && path === '/') { headers.set('Content-Type', 'text/html; charset=utf-8'); headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); return new Response(page, { headers }); }
-    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.6.0', platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
+    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.6.1', reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
     if (!path.startsWith('/v1/')) fail(404, '요청한 기능을 찾을 수 없습니다.');
     if (!env.DB) fail(503, '공유 서버를 준비하고 있습니다.');
     const db = env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
@@ -51,8 +52,8 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
     const one = (sql, ...params) => stmt(sql, ...params).first();
     const all = async (sql, ...params) => (await stmt(sql, ...params).all()).results;
     const run = (sql, ...params) => stmt(sql, ...params).run();
-    async function throttle(key, max = 120) {
-      const window = Math.floor(now / 60_000);
+    async function throttle(key, max = 120, period = 60_000) {
+      const window = Math.floor(now / period);
       const row = await one('INSERT INTO rate_limits VALUES (?, ?, 1) ON CONFLICT(key) DO UPDATE SET window = excluded.window, count = CASE WHEN rate_limits.window = excluded.window THEN rate_limits.count + 1 ELSE 1 END RETURNING count', key, window);
       if (row.count > max) fail(429, '잠시 후 다시 시도해 주세요.');
     }
@@ -69,7 +70,9 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
       const rows = await all(`${memberSql} WHERE ${room ? 'm.room_id' : 'u.id'} = ? ORDER BY m.joined_at, u.id`, room?.id || userId);
       const user = rows.find(u => u.id === userId);
       if (!user) fail(401, '다시 연결해 주세요.');
-      return { self: member(user, true), room: room ? { id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
+      const received = await one('SELECT COALESCE(MAX(seq), 0) AS version FROM reactions WHERE recipient_id = ?', userId);
+      const cursor = room ? (await one('SELECT COALESCE(MAX(seq), 0) AS cursor FROM reactions WHERE room_id = ?', room.id)).cursor : 0;
+      return { self: { ...member(user, true), receivedReactionVersion: received.version }, room: room ? { reactionCursor: cursor, id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
         members: room ? rows.map(u => member(u)) : [], serverTime: now, transport: 'polling', pollIntervalMs: POLL_MS };
     }
     async function requestKey(userId, body, prefix) {
@@ -89,7 +92,11 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
     const session = await one('SELECT * FROM sessions WHERE token_hash = ? AND expires_at > ?', hash(token), now);
     if (!session) fail(401, '연결 정보가 만료되었습니다. 다시 연결해 주세요.');
     const userId = session.user_id;
-    await throttle(`user:${userId}`);
+    const reactionPost = method === 'POST' && path === '/v1/reactions';
+    if (!reactionPost) await throttle(`user:${userId}`);
+    else await throttle(`reaction-ip:${hash(request.headers.get('cf-connecting-ip') || 'local')}`, 1200);
+    const reaction = await reactionRoute({ url, method, body, userId, one, all, run, throttle, now, newId: randomUUID });
+    if (reaction) return json(reaction.status, reaction.data);
     if (method === 'GET' && path === '/v1/state') return json(200, await snapshot(userId));
     if (method === 'POST' && path === '/v1/presence') {
       await db.batch([stmt('UPDATE users SET last_seen = ? WHERE id = ?', body.online === false ? 0 : now, userId), stmt('UPDATE sessions SET expires_at = ? WHERE token_hash = ?', now + SESSION, hash(token))]);
@@ -103,7 +110,7 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
       if (!share) updates.push(stmt('DELETE FROM playback WHERE user_id = ?', userId));
       await db.batch(updates); return json(200, await snapshot(userId));
     }
-    if (method === 'DELETE' && path === '/v1/me') { await run('DELETE FROM users WHERE id = ?', userId); return json(200, { ok: true }); }
+    if (method === 'DELETE' && path === '/v1/me') { await db.batch([stmt("UPDATE reactions SET sender_name = '탈퇴한 사용자' WHERE sender_id = ?", userId), stmt('DELETE FROM users WHERE id = ?', userId)]); return json(200, { ok: true }); }
     if (method === 'POST' && path === '/v1/rooms') {
       const { key, previous } = await requestKey(userId, body, 'room');
       if (previous) return json(200, await snapshot(userId));

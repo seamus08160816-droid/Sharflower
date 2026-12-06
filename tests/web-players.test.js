@@ -6,16 +6,17 @@ import { createApp } from '../server/app.js';
 import { findChrome } from '../scripts/chrome.js';
 
 const spotifyCurrent = '0VjIjW4GlUZAMYd2vXMi3b', spotifyTarget = '4iV5W9uYEdYUVa79Axb7Rh';
-const spotifyFixture = `<!doctype html><title>Spotify adapter fixture</title>
-<input data-testid="search-input" role="searchbox"><div data-testid="now-playing-widget"><a href="/track/${spotifyCurrent}">Spotify current</a><a href="/artist/fixture">Artist</a><img src="https://i.scdn.co/image/fixture"></div>
-<button data-testid="control-button-playpause" aria-label="Pause">Play/pause</button><button data-testid="control-button-skip-back">Previous</button><button data-testid="control-button-skip-forward">Next</button>
+const spotifyFixture = `<!doctype html><meta charset="utf-8"><title>Spotify adapter fixture</title>
+<input data-testid="search-input" role="searchbox"><div data-testid="now-playing-widget"><a data-testid="context-item-info-title" href="/intl-ko/album/2XhSVmF3l0I59LYAn9J6Ph">Spotify current</a><a href="/artist/fixture">Artist</a><img src="https://i.scdn.co/image/fixture"></div>
+<aside data-testid="now-playing-view"><a id="playback-context" href="/playlist/context?uid=fixture&uri=spotify%3Atrack%3A${spotifyCurrent}">Current playlist</a></aside><video id="unused-preview"></video>
+<button data-testid="control-button-playpause" aria-label="일시 정지하기">Play/pause</button><button data-testid="control-button-skip-back">Previous</button><button data-testid="control-button-skip-forward">Next</button>
 <div data-testid="tracklist-row"><a href="/track/${spotifyTarget}">Spotify friend</a><button data-testid="more-button">More</button></div>
 <div data-testid="tracklist-row"><a href="/album/${spotifyTarget}">Spotify album</a><button data-testid="more-button">More</button></div>
 <script>window.fixture={queue:['${spotifyCurrent}'],isPlaying:true,calls:[]};
 for(const row of document.querySelectorAll('[data-testid=tracklist-row]'))row.querySelector('button').onclick=()=>{
  document.querySelector('[role=menuitem]')?.remove();const menu=document.createElement('button');menu.setAttribute('role','menuitem');menu.dataset.testid='add-to-queue';menu.textContent='Add to queue';
  menu.onclick=()=>{fixture.calls.push(row.querySelector('a').getAttribute('href'));fixture.queue.push('${spotifyTarget}');menu.remove();const toast=document.createElement('div');toast.setAttribute('role','status');toast.textContent='Added to queue';document.body.append(toast);};document.body.append(menu);};
-document.querySelector('[data-testid=control-button-playpause]').onclick=e=>{fixture.isPlaying=!fixture.isPlaying;e.currentTarget.setAttribute('aria-label',fixture.isPlaying?'Pause':'Play');};
+document.querySelector('[data-testid=control-button-playpause]').onclick=e=>{fixture.isPlaying=!fixture.isPlaying;e.currentTarget.setAttribute('aria-label',fixture.isPlaying?'일시 정지하기':'재생하기');};
 </script>`;
 const appleFixture = `<!doctype html><title>Apple Music adapter fixture</title><div class="lcd"><a href="/us/song/123456789">Apple current</a><img src="https://is1-ssl.mzstatic.com/image/fixture.jpg"></div><amp-playback-controls-play><button class="playback-play__play" aria-hidden="true">Play</button><button class="playback-play__pause">Pause</button></amp-playback-controls-play><div class="previous" data-testid="playback-control-item-skip"><button>Previous</button></div><div class="next" data-testid="playback-control-item-skip"><button>Next</button></div>
 <script>window.fixture={queue:['123456789'],isPlaying:true,calls:[]};
@@ -47,6 +48,8 @@ test('web-player adapters share platform labels and queue only within the curren
   await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: appleTrack });
   const spotify = await context.newPage(); await spotify.goto(`https://open.spotify.com/track/${spotifyCurrent}`);
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).controls.platform).toBe('spotify');
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.playback?.track?.sourceUrl).toBe(`https://open.spotify.com/track/${spotifyCurrent}`);
+  await expect.poll(async () => (await api('/v1/state', friend.token)).members.find(member => member.id === room.self.id)?.playback?.state).toBe('playing');
   const row = spotify.locator(`#sharflower-root [data-user-id="${friend.state.self.id}"]`);
   await row.locator('.main-cover').click();
   await expect(spotify.locator('#sharflower-root .song-platform')).toHaveText('플랫폼: Apple Music · 곡');
@@ -67,6 +70,11 @@ test('web-player adapters share platform labels and queue only within the curren
   await spotify.locator('#sharflower-root .queue-next').click();
   await expect.poll(() => spotify.evaluate(() => fixture.calls.length)).toBe(2);
   assert.equal(await spotify.evaluate(() => fixture.calls.at(-1)), `/album/${spotifyTarget}`);
+  await spotify.evaluate(id => {
+    document.querySelector('#playback-context').href = `/playlist/context?uri=spotify%3Atrack%3A${id}`;
+    document.querySelector('[data-testid=context-item-info-title]').textContent = 'Changed current';
+  }, spotifyTarget);
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).self.playback?.track?.sourceUrl).toBe(`https://open.spotify.com/track/${spotifyTarget}`);
   await spotify.locator(`#sharflower-root [data-user-id="${room.self.id}"]`).getByRole('button', { name: '일시정지', exact: true }).click();
   const apple = await context.newPage(); await apple.goto('https://music.apple.com/us/song/123456789');
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).controls.platform).toBe('apple-music');

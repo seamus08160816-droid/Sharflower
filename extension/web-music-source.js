@@ -16,8 +16,9 @@
   function read() {
     const controls = buttons(); const media = document.querySelector('audio, video');
     const root = platform === 'spotify' ? first(document, ['[data-testid="now-playing-widget"]', '[data-testid="now-playing-bar"]', 'footer']) : first(document, ['.lcd', 'amp-playback-controls', '[data-testid="now-playing"]']);
+    const spotifyTrack = platform === 'spotify' ? globalThis.SharflowerSpotifyTrack?.(metadata) : null;
     const link = platform === 'spotify' ? root?.querySelector('a[href*="/track/"]') : root?.querySelector('a[href*="/song/"], a[href*="?i="], a[href*="&i="]');
-    let sourceUrl = link?.href || metadata.sourceUrl || '';
+    let sourceUrl = spotifyTrack?.sourceUrl || link?.href || metadata.sourceUrl || '';
     let valid = false;
     try {
       const u = new URL(sourceUrl);
@@ -32,17 +33,17 @@
         }
       }
     } catch {}
-    const title = link?.textContent?.trim() || metadata.title || '';
+    const title = spotifyTrack?.title || link?.textContent?.trim() || metadata.title || '';
     const artist = platform === 'spotify' ? [...(root?.querySelectorAll('a[href*="/artist/"]') || [])].map(a => a.textContent.trim()).filter(Boolean).join(', ') || metadata.artist || '' : metadata.artist || root?.querySelector('.lcd-meta__secondary')?.textContent?.trim() || '';
-    const track = valid && title ? { platform, type: 'track', title, artist, sourceUrl, coverUrl: root?.querySelector('img')?.src || metadata.coverUrl || '' } : null;
+    const track = valid && title ? { platform, type: 'track', title, artist, sourceUrl, coverUrl: spotifyTrack?.coverUrl || root?.querySelector('img')?.src || metadata.coverUrl || '' } : null;
     let state = metadata.state;
     if (platform === 'apple-music' && ['playing', 'paused', 'stopped'].includes(metadata.state)) state = metadata.state;
-    else if (media) state = media.ended ? 'stopped' : media.paused ? 'paused' : media.readyState >= 3 ? 'playing' : 'unknown';
     else if (platform === 'spotify' && usable(controls.play)) {
       const label = controls.play.getAttribute('aria-label') || '';
-      if (/pause|일시\s?정지|一時停止/i.test(label)) state = 'playing';
+      if (/pause|일시\s*정지|一時停止/i.test(label)) state = 'playing';
       else if (/play|재생|再生/i.test(label)) state = 'paused';
     }
+    else if (media) state = media.ended ? 'stopped' : media.paused ? 'paused' : media.readyState >= 3 ? 'playing' : 'unknown';
     if (!track || !['playing', 'paused', 'stopped'].includes(state)) state = 'unknown';
     return { track, state, capabilities: { play: usable(controls.play), previous: usable(controls.previous), next: usable(controls.next),
       queue: Boolean(track && state !== 'unknown' && (platform === 'apple-music' ? metadata.canQueue : document.querySelector('[data-testid="search-input"], input[role="searchbox"]'))) } };
@@ -59,7 +60,7 @@
       const value = JSON.parse(event.detail); if (value && typeof value === 'object') { metadata = value; schedule(); }
     } catch {}
   });
-  new MutationObserver(records => { if (records.some(record => !record.target.closest?.('#sharflower-root'))) schedule(); }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'src', 'href', 'disabled'] });
+  new MutationObserver(records => { if (records.some(record => !record.target.closest?.('#sharflower-root'))) schedule(); }).observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'src', 'href', 'disabled', 'aria-disabled', 'aria-hidden', 'data-uri', 'data-spotify-uri', 'data-context-item-uri'] });
   document.addEventListener('playing', schedule, true); document.addEventListener('pause', schedule, true);
   setInterval(() => report(true), 15_000); report(true);
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {

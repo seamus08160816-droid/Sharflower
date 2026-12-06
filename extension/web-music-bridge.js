@@ -7,6 +7,10 @@
       const session = navigator.mediaSession;
       const m = session?.metadata;
       let value = { title: m?.title || '', artist: m?.artist || '', coverUrl: m?.artwork?.at(-1)?.src || '', state: session?.playbackState || 'none' };
+      if (location.hostname === 'open.spotify.com') {
+        const track = globalThis.SharflowerSpotifyTrack?.(value);
+        if (track) value = { ...value, ...track };
+      }
       if (location.hostname === 'music.apple.com') {
         const player = window.MusicKit?.getInstance?.();
         const item = player?.nowPlayingItem, a = item?.attributes || item;

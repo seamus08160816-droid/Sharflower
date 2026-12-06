@@ -148,4 +148,6 @@ test('extension worker routes own controls, rejects stale source reports, and ke
   assert.equal(result.data.settings.sharePlayback, false, 'reconnecting preserves an existing account’s saved preference');
   const unsafe = await send({ type: 'OPEN_MUSIC', url: 'javascript:alert(1)' }); assert.equal(unsafe.ok, false);
   const unauthorized = await send({ type: 'API', path: '/v1/me', method: 'DELETE' }, source); assert.equal(unauthorized.ok, false);
+  assert.equal((await send({ type: 'OPEN_FLOATING' }, source)).ok, false, 'a content script cannot open a floating controller');
+  assert.equal((await send({ type: 'GET_APP' }, { url: extensionUrl + 'floating.html', tab: { id: 99 } })).ok, true, 'the extension’s floating controller can read its own app state');
 });

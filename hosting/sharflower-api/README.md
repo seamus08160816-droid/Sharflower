@@ -2,7 +2,7 @@
 
 https://sharflower-music-rooms.lucidchant5.chatgpt.site
 
-Cloudflare Workers ESM + D1 API. Sites가 `DB` 바인딩과 `drizzle/` 마이그레이션을 적용합니다. 방·기기 세션·프로필·추천은 데이터베이스에 보관하며 Worker 메모리에 의존하지 않습니다. 공용 상태 전송은 3초 HTTP 폴링과 20초 접속 확인, 65초 유효기간을 사용합니다. 로컬 Node/WebSocket 서버는 상위 `server/`에 있습니다.
+Cloudflare Workers ESM + D1 API. Sites가 `DB` 바인딩과 `drizzle/` 마이그레이션을 적용합니다. 방·기기 세션·프로필·추천·받은 반응은 데이터베이스에 보관하며 Worker 메모리에 의존하지 않습니다. 공용 상태 전송은 3초 HTTP 폴링과 20초 접속 확인, 65초 유효기간을 사용합니다. 로컬 Node/WebSocket 서버는 상위 `server/`에 있습니다.
 
 - 소스: `worker/index.js`
 - 빌드: `npm run build`
@@ -11,3 +11,5 @@ Cloudflare Workers ESM + D1 API. Sites가 `DB` 바인딩과 `drizzle/` 마이그
 - 운영 연결 검증: 상위 프로젝트에서 `node scripts/verify-cloud.js`
 
 D1 마이그레이션은 Sites 배포 과정에서 적용합니다. 배포는 Sites의 source helper로 빌드·커밋·전송·패키징한 후 저장된 버전을 배포합니다. 기기 토큰이나 로컬 `.data` 데이터베이스를 소스 또는 아카이브에 넣지 않습니다.
+
+곡 반응은 `worker/reactions.js`에서 처리합니다. 이 파일은 상위 `server/reactions.js`에서 검사·패키징 시 동기화되므로 원본을 수정합니다. `0001_reactions.sql`은 받은 반응을 보존하고 방 전체 효과에는 최신 15초만 전달합니다. `GET /v1/reactions/received`는 인증된 본인 이력만 반환합니다.

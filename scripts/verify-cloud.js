@@ -14,7 +14,7 @@ const api = async (path, token, method = 'GET', body) => {
 let context, ownToken, friend;
 try {
   assert.equal((await api('/health')).ok, true);
-  context = await chromium.launchPersistentContext('', { executablePath: await findChrome(), headless: true, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'], viewport: { width: 1100, height: 850 } });
+  context = await chromium.launchPersistentContext('', { executablePath: await findChrome(), headless: true, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging', '--autoplay-policy=no-user-gesture-required'], viewport: { width: 1100, height: 850 } });
   context.setDefaultTimeout(15_000);
   const cdp = await context.browser().newBrowserCDPSession();
   const { id } = await cdp.send('Extensions.loadUnpacked', { path: resolve('extension') });
@@ -62,8 +62,34 @@ try {
   await api('/v1/recommendations', friend.token, 'POST', { item: album, requestId: crypto.randomUUID() });
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.recommendation?.item.platform, { timeout: 15_000 }).toBe('apple-music');
 
+  // Real MV3 delivery through the production polling feed, including ACK deduplication.
+  await context.route('https://music.youtube.com/**', route => route.fulfill({ path: resolve('tests/fixtures/music.html'), contentType: 'text/html' }));
+  const music = await context.newPage(); music.on('pageerror', error => errors.push(error.message));
+  await music.goto('https://music.youtube.com/watch?v=fixture0001');
+  const root = music.locator('#sharflower-root');
+  const friendRow = root.locator(`[data-user-id="${friend.state.self.id}"]`);
+  await expect(friendRow.locator('.avatar')).toBeVisible();
+  await expect.poll(async () => (await api('/v1/state', ownToken)).self.playback?.track?.title, { timeout: 15_000 }).toBe('첫 번째 곡');
+  await music.evaluate(() => {
+    globalThis.cloudReactionIds = [];
+    const layer = document.querySelector('#sharflower-root').shadowRoot.querySelector('.reaction-layer');
+    new MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) if (node.dataset?.reactionId) cloudReactionIds.push(node.dataset.reactionId); }).observe(layer, { childList: true });
+  });
+  await friendRow.locator('.avatar').click();
+  const picker = root.getByRole('dialog', { name: '곡에 반응 보내기' });
+  for (const label of ['하트', '느낌표', '폭죽', '브이', '웃음']) await picker.getByRole('button', { name: `${label} 반응 보내기`, exact: true }).click({ force: true });
+  await expect.poll(() => music.evaluate(() => cloudReactionIds.length)).toBe(5);
+  assert.equal((await api('/v1/reactions/received', friend.token)).items.length, 5);
+  const ownTrack = (await api('/v1/state', ownToken)).self.playback.track;
+  for (let i = 0; i < 2; i++) await api('/v1/reactions', friend.token, 'POST', { roomId: own.room.id, recipientId: own.self.id, sourceUrl: ownTrack.sourceUrl, emoji: 'heart', requestId: crypto.randomUUID() });
+  await expect.poll(() => music.evaluate(() => cloudReactionIds.length), { timeout: 15_000 }).toBe(7);
+  assert.equal(new Set(await music.evaluate(() => cloudReactionIds)).size, 7, 'Polling and immediate acknowledgements must not duplicate effects');
+  await music.keyboard.press('Escape'); await music.close();
+
   await page.locator('.nav').getByRole('button', { name: '프로필', exact: true }).click();
   await expect(page.getByLabel('이름', { exact: true })).toBeVisible();
+  await expect(page.locator('.received-reactions')).toContainText('❤️ 프로필 변경 확인 · 2회');
+  await expect(page.locator('.received-reactions')).toContainText('첫 번째 곡');
   await page.getByLabel('이름', { exact: true }).fill('클라우드 프로필 저장 확인');
   await page.getByLabel('프로필 사진', { exact: true }).setInputFiles(resolve('extension/icons/icon-128.png'));
   await page.getByRole('button', { name: '프로필 저장', exact: true }).click();
@@ -82,7 +108,7 @@ try {
   await mkdir('artifacts', { recursive: true });
   await page.screenshot({ path: 'artifacts/cloud-extension.png', fullPage: true });
   assert.deepEqual(errors, []);
-  console.log('Public HTTPS + real Chrome: all three platform payloads, Apple album recommendation, name-only signup, password room, denied wrong password, polling, room-wide recommendations, playback, profile photo/name/history, reconnect and offline presence passed.');
+  console.log('Public HTTPS + real Chrome: repeated emoji reactions, polling effects/ACK deduplication, private received history, all three platform payloads, Apple album recommendation, name-only signup, password room, denied wrong password, polling, room-wide recommendations, playback, profile photo/name/history, reconnect and offline presence passed.');
 } finally {
   for (const token of [ownToken, friend?.token].filter(Boolean)) await api('/v1/me', token, 'DELETE').catch(error => console.error('Test account cleanup failed:', error.message));
   await context?.close();

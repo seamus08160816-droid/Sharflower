@@ -263,6 +263,66 @@ async function profilePane(pane, revision) {
   history.append(filters);
   const contents = h('div'); history.append(contents);
   pane.append(history);
+  let received, receivedContents, receivedMore, receivedTimer, receivedBusy = false;
+  let receivedItems = [], receivedCursor = null, receivedVersion = -1;
+  const reactionGlyphs = { heart: '❤️', exclamation: '❗', firework: '🎉', victory: '✌️', laugh: '😄' };
+  if (own) {
+    received = card('받은 반응'); received.classList.add('received-reactions');
+    receivedContents = h('div'); receivedMore = button('이전 반응 더 보기', () => showReceived(true), 'secondary', false); receivedMore.hidden = true;
+    received.append(receivedContents, receivedMore); pane.append(received);
+  }
+  function renderReceived() {
+    receivedContents.replaceChildren();
+    if (!receivedItems.length) { receivedContents.append(h('p', 'empty', '아직 받은 반응이 없어요.')); return; }
+    const groups = new Map();
+    for (const entry of receivedItems) {
+      if (!reactionGlyphs[entry.emoji]) continue;
+      let item; try { item = musicItem(entry.item); } catch { continue; }
+      if (!groups.has(item.sourceUrl)) groups.set(item.sourceUrl, { item, people: new Map() });
+      const group = groups.get(item.sourceUrl), key = JSON.stringify([entry.sender.id, entry.sender.displayName, entry.emoji]);
+      const person = group.people.get(key) || { name: entry.sender.displayName, emoji: entry.emoji, count: 0, latest: entry.createdAt };
+      person.count++; group.people.set(key, person);
+    }
+    receivedContents.append(h('p', 'muted', `불러온 반응 ${receivedItems.length}개 · 곡별로 모아 보여요.`));
+    for (const { item, people } of groups.values()) {
+      const group = h('div', 'reaction-history-group');
+      const link = h('a', 'history-row'); link.href = item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      const copy = h('div', 'music-copy'); copy.append(h('strong', '', item.title), h('small', '', item.artist));
+      link.append(artwork(item), copy); group.append(link);
+      const list = h('ul', 'reaction-people');
+      for (const person of people.values()) {
+        const row = h('li'); row.append(h('span', '', `${reactionGlyphs[person.emoji]} ${person.name} · ${person.count}회`));
+        const time = h('time', '', relativeTime(person.latest)); time.title = new Date(person.latest).toLocaleString(); row.append(time); list.append(row);
+      }
+      group.append(list); receivedContents.append(group);
+    }
+    receivedMore.hidden = !receivedCursor;
+  }
+  async function showReceived(more = false) {
+    if (!own || !current() || receivedBusy) return;
+    receivedBusy = true; receivedMore.disabled = true;
+    const version = state.self?.receivedReactionVersion || 0;
+    if (!receivedItems.length) receivedContents.replaceChildren(h('p', 'empty', '받은 반응을 불러오고 있어요.'));
+    try {
+      const page = await api(`/v1/reactions/received${more && receivedCursor ? `?before=${receivedCursor}` : ''}`);
+      if (!current()) return;
+      const existing = new Map(receivedItems.map(item => [item.id, item]));
+      for (const item of page.items) existing.set(item.id, item);
+      if (more || !receivedItems.length) receivedCursor = page.nextCursor;
+      receivedItems = [...existing.values()].sort((a, b) => b.sequence - a.sequence);
+      receivedVersion = version; renderReceived();
+    } catch (error) {
+      if (!current()) return;
+      receivedContents.replaceChildren(h('p', 'empty', `받은 반응을 불러오지 못했어요. ${error.message}`), button('받은 반응 다시 불러오기', () => showReceived(), 'secondary', false));
+    } finally {
+      receivedBusy = false; receivedMore.disabled = false;
+      if (current() && receivedVersion >= 0 && receivedVersion !== (state.self?.receivedReactionVersion || 0)) scheduleReceived();
+    }
+  }
+  function scheduleReceived() {
+    if (receivedTimer || receivedBusy) return;
+    receivedTimer = setTimeout(() => { receivedTimer = null; if (current()) showReceived(); }, 1500);
+  }
   let historyRevision = 0;
   async function showHistory(force = false) {
     const historyRequest = ++historyRevision;
@@ -293,15 +353,20 @@ async function profilePane(pane, revision) {
       if (latest.avatarUrl !== avatar) { avatar = latest.avatarUrl; head.firstElementChild.replaceWith(face(latest)); }
       if (editor.dataset.dirty !== 'true' && document.activeElement !== nameInput) nameInput.value = latest.displayName;
       if (latest.recommendation?.id !== recommendation) { recommendation = latest.recommendation?.id; showHistory(); }
+      if ((latest.receivedReactionVersion || 0) !== receivedVersion) scheduleReceived();
     } };
   }
-  await showHistory();
+  await Promise.all([showHistory(), own ? showReceived() : Promise.resolve()]);
 }
 function settingsPane(pane) {
   const display = card('화면 표시');
   toggle(display, '오버레이 표시', '브라우저 우하단에서 친구들의 음악을 봐요.', state.settings.overlayEnabled, value => request('UPDATE_SETTINGS', { patch: { overlayEnabled: value } }));
   toggle(display, '오프라인 사용자 숨기기', '오프라인인 친구는 회색으로 남기지 않고 숨겨요.', state.settings.hideOfflineUsers, value => request('UPDATE_SETTINGS', { patch: { hideOfflineUsers: value } }));
   pane.append(display);
+  const floating = card('다른 앱 위에 표시');
+  floating.append(h('p', 'muted', 'Chrome이 뒤에 있어도 작은 음악 창을 다른 앱 위에 띄워요. 연결 화면에서 열기 버튼을 누른 뒤 창을 우하단으로 옮겨 주세요.'),
+    button('항상 위 창 설정', () => request('OPEN_FLOATING'), 'secondary', false));
+  pane.append(floating);
   const music = card('곡명 언어');
   const label = h('label', 'field'); label.append(h('span', '', '내 곡명 공유 언어'));
   const language = h('select');

@@ -23,6 +23,8 @@ export async function queueSpotifyInPage(id, expectedId, type = 'track', searchT
     if (location.origin !== 'https://open.spotify.com' || !/^[A-Za-z0-9]{22}$/.test(id) || !/^[A-Za-z0-9]{22}$/.test(expectedId || '') || !['track', 'album'].includes(type)) throw new Error('Spotify 음악 링크를 확인해 주세요.');
     if (window.__sharflowerWebQueueBusy) throw new Error('이전 곡 추가를 처리하고 있어요.');
     const currentId = () => {
+      const track = globalThis.SharflowerSpotifyTrack?.();
+      if (track) return new URL(track.sourceUrl).pathname.split('/').at(-1);
       const root = document.querySelector('[data-testid="now-playing-widget"], [data-testid="now-playing-bar"], footer');
       const href = root?.querySelector('a[href*="/track/"]')?.href;
       try { return new URL(href).pathname.match(/\/track\/([A-Za-z0-9]{22})\/?$/)?.[1]; } catch { return null; }

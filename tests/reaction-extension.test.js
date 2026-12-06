@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { chromium, expect } from '@playwright/test';
+import { createApp } from '../server/app.js';
+import { findChrome } from '../scripts/chrome.js';
+
+test('native Chrome: friend emoji picker, repeated room-wide floating effects, private received history, and preserved profile edits', { timeout: 60_000 }, async t => {
+  const executablePath = await findChrome(); if (!executablePath) return t.skip('Chrome unavailable');
+  const app = createApp(); await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`, clients = [], errors = [];
+  t.after(async () => { for (const c of clients) await c.context.close(); await app.close(); });
+  async function client(name) {
+    const context = await chromium.launchPersistentContext('', { executablePath, headless: true, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging', '--autoplay-policy=no-user-gesture-required'], viewport: { width: 1200, height: 900 } });
+    context.setDefaultTimeout(10_000); context.on('page', page => page.on('pageerror', e => errors.push(e.message)));
+    await context.route('https://music.youtube.com/**', route => route.fulfill({ path: resolve('tests/fixtures/music.html'), contentType: 'text/html' }));
+    const cdp = await context.browser().newBrowserCDPSession(); const { id } = await cdp.send('Extensions.loadUnpacked', { path: resolve('extension') });
+    const settings = await context.newPage(); await settings.goto(`chrome-extension://${id}/settings.html`);
+    const value = { context, settings, id }; clients.push(value);
+    value.rpc = async message => { const r = await value.settings.evaluate(message => chrome.runtime.sendMessage(message), message); assert.equal(r.ok, true, r.error); return r.data; };
+    await value.rpc({ type: 'CONNECT', serverUrl: base, displayName: name });
+    value.self = (await value.rpc({ type: 'GET_APP' })).self;
+    value.music = await context.newPage(); await value.music.goto('https://music.youtube.com/watch?v=fixture0001');
+    await expect(value.music.locator(`#sharflower-root [data-user-id="${value.self.id}"] .bubble`)).toHaveText('첫 번째 곡');
+    await value.music.evaluate(() => {
+      globalThis.reactionIds = [];
+      const root = document.querySelector('#sharflower-root').shadowRoot;
+      new MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) if (node.classList?.contains('reaction-particle')) reactionIds.push(node.dataset.reactionId); }).observe(root.querySelector('.reaction-layer'), { childList: true });
+    });
+    return value;
+  }
+  const a = await client('반응 보내는 친구'), b = await client('반응 받는 친구');
+  const room = await a.rpc({ type: 'API', path: '/v1/rooms', method: 'POST', body: { name: '반응 검증', requestId: crypto.randomUUID() } });
+  await b.rpc({ type: 'API', path: '/v1/rooms/join', method: 'POST', body: { code: room.room.code } });
+  const pagePromise = b.context.waitForEvent('page');
+  await b.settings.evaluate(id => chrome.windows.create({ url: `chrome-extension://${id}/settings.html#profile` }), b.id);
+  b.settings = await pagePromise;
+  await expect(b.settings.getByRole('heading', { name: '받은 반응', exact: true })).toBeVisible();
+  await b.settings.getByLabel('이름', { exact: true }).fill('저장하지 않은 이름');
+  await b.settings.getByLabel('프로필 사진', { exact: true }).setInputFiles(resolve('extension/icons/icon-128.png'));
+  const input = await b.settings.getByLabel('프로필 사진', { exact: true }).elementHandle();
+  await b.music.bringToFront(); await a.music.bringToFront();
+  const root = a.music.locator('#sharflower-root'), friend = root.locator(`[data-user-id="${b.self.id}"]`);
+  await expect(friend.locator('.avatar')).toBeVisible();
+  const tabsBefore = a.context.pages().length;
+  await friend.locator('.avatar').click();
+  const picker = root.getByRole('dialog', { name: '곡에 반응 보내기' });
+  await expect(picker).toBeVisible();
+  assert.equal(a.context.pages().length, tabsBefore, 'friend avatar opens a picker without a profile tab');
+  assert.deepEqual(await picker.locator('.emoji-choice').allTextContents(), ['❤️', '❗', '🎉', '✌️', '😄']);
+  // Native browser clicks deliberately overlap network requests; all must survive.
+  for (let i = 0; i < 8; i++) await picker.getByRole('button', { name: '하트 반응 보내기', exact: true }).click({ force: true });
+  await picker.getByRole('button', { name: '브이 반응 보내기', exact: true }).click({ force: true });
+  await expect(picker).toBeVisible();
+  await expect.poll(() => a.music.evaluate(() => reactionIds.length)).toBe(9);
+  await expect.poll(() => b.music.evaluate(() => reactionIds.length)).toBe(9);
+  const senderIds = await a.music.evaluate(() => reactionIds), recipientIds = await b.music.evaluate(() => reactionIds);
+  assert.equal(new Set(senderIds).size, 9, 'HTTP acknowledgement and WebSocket event are deduplicated');
+  assert.deepEqual(new Set(senderIds), new Set(recipientIds), 'the same events reach both users');
+  await expect(b.settings.locator('.reaction-people')).toContainText('❤️ 반응 보내는 친구 · 8회');
+  await expect(b.settings.locator('.reaction-people')).toContainText('✌️ 반응 보내는 친구 · 1회');
+  await expect(b.settings.locator('.reaction-history-group .music-copy')).toContainText('첫 번째 곡');
+  await expect(b.settings.getByLabel('이름', { exact: true })).toHaveValue('저장하지 않은 이름');
+  assert.equal(await input.evaluate(node => node.isConnected && node.files.length === 1), true, 'received reactions preserve the photo input node and selection');
+  await mkdir('artifacts', { recursive: true });
+  await a.music.screenshot({ path: 'artifacts/reaction-picker.png' });
+  await b.settings.screenshot({ path: 'artifacts/received-reactions.png', fullPage: true });
+  // A later click continues the stream. Verify the particle actually rises and fades.
+  await picker.getByRole('button', { name: '웃음 반응 보내기', exact: true }).click({ force: true });
+  const particle = b.music.locator('.reaction-particle').last(); await expect(particle).toBeVisible();
+  const latest = await particle.elementHandle();
+  const first = await latest.boundingBox(); await b.music.waitForTimeout(500); const second = await latest.boundingBox();
+  assert.ok(second.y < first.y - 10, 'the reaction floats upward');
+  await expect.poll(() => b.music.evaluate(() => reactionIds.length)).toBe(10);
+  await expect(b.music.locator('.reaction-particle')).toHaveCount(0, { timeout: 6000 });
+  await a.music.keyboard.press('Escape'); await expect(picker).toHaveCount(0);
+  assert.equal(await friend.locator('.avatar').evaluate(node => node.getRootNode().activeElement === node), true);
+  await friend.locator('.avatar').click();
+  const opened = a.context.waitForEvent('page');
+  await picker.getByRole('button', { name: '프로필 보기', exact: true }).click();
+  const profile = await opened; assert.ok(profile.url().includes(`profile=${b.self.id}`));
+  await expect(profile.locator('.received-reactions')).toHaveCount(0, 'friends cannot see received reaction history');
+  assert.deepEqual(errors, []);
+});

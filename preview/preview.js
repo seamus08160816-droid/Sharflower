@@ -20,6 +20,10 @@
       const index = songs.findIndex(song => song.sourceUrl === data.url);
       if (index < 0) throw new Error('추가할 곡을 확인해 주세요.');
       nextSongIndex = index; activity(`내 다음 곡으로 추가 · ${songs[index].title}`);
+    } else if (action === 'reaction') {
+      const friend = state.members.find(user => user.id === data.recipientId);
+      overlay.receiveReactions([{ id: crypto.randomUUID(), roomId: state.room.id, recipientId: friend.id, emoji: data.emoji }]);
+      activity(`${friend.displayName}의 곡에 반응을 보냈어요.`);
     } else if (action === 'profile') activity(`프로필 열기 · ${data.userId === 'me' ? '나' : data.userId === 'minjun' ? '민준' : '서연'}`);
     else if (action === 'control') {
       if (data.action === 'previous') songIndex = (songIndex + songs.length - 1) % songs.length;
