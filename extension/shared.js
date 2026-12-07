@@ -1,6 +1,6 @@
 export const DEFAULT_SETTINGS = Object.freeze({
   serverUrl: 'https://sharflower-music-rooms.lucidchant5.chatgpt.site', overlayEnabled: true, hideOfflineUsers: false,
-  sharePlayback: true, shareLastActive: true, hiddenSites: [], theme: 'auto', songTitleLanguage: 'auto'
+  sharePlayback: true, shareLastActive: true, hiddenSites: [], theme: 'auto', songTitleLanguage: 'auto', preferredSource: 'auto'
 });
 
 export const SONG_TITLE_LANGUAGES = Object.freeze({ auto: '현재 표시 그대로', ko: '한국어', en: '영어', ja: '일본어' });

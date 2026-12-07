@@ -12,7 +12,9 @@
     "test": "node --test --test-concurrency=1 tests/*.test.js",
     "check": "node scripts/check.js",
     "package": "node scripts/package.js",
-    "icons": "node scripts/icons.js"
+    "icons": "node scripts/icons.js",
+    "package:native": "node scripts/package-native.js",
+    "test:native": "npm run package:native && node --test tests/native-host.test.js"
   },
   "dependencies": {
     "ws": "^8.18.3"

@@ -194,13 +194,14 @@
     }
     canQueue(item) {
       const platform = this.state.controls?.platform || platformOf(this.state.self?.playback?.track);
-      return Boolean(this.state.controls?.connected && this.state.controls?.queue !== false && platform && platform === platformOf(item));
+      return Boolean(this.state.controls?.connected && this.state.controls?.queue !== false && !(item?.type === 'album' && this.state.controls?.queueAlbums === false) && platform && platform === platformOf(item));
     }
     queueReason(item) {
       if (!this.state.controls?.connected) return '음악 웹 플레이어에서 음악을 먼저 재생해 주세요.';
       const platform = this.state.controls?.platform || platformOf(this.state.self?.playback?.track);
       if (platform !== platformOf(item)) return `같은 플랫폼에서만 다음 곡으로 추가할 수 있어요. 현재 내 플랫폼: ${platformName(platform)}`;
-      if (this.state.controls?.queue === false) return '현재 웹 플레이어의 대기열 기능에 연결할 수 없어요.';
+      if (this.state.controls?.queue === false) return this.state.controls.queueReason || '현재 플레이어의 대기열 기능에 연결할 수 없어요.';
+      if (item?.type === 'album' && this.state.controls?.queueAlbums === false) return 'Spotify 앱에는 곡 단위로 추가할 수 있어요. 앨범은 Spotify에서 열어 주세요.';
       if (platform === 'spotify') return 'Spotify에 이미 추가한 곡이 있으면 기존 대기열 순서를 따라요.';
       return '';
     }

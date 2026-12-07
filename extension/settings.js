@@ -281,7 +281,7 @@ async function recommendPane(pane) {
   const now = card('지금 듣는 곡'); now.classList.add('recommend-now');
   if (track) {
     now.append(musicCard(track)); now.append(button('지금 곡 추천', async () => { await api('/v1/recommendations', 'POST', { roomId: state.room.id, item: track, requestId: crypto.randomUUID() }); savedNotice(); }));
-  } else now.append(h('p', 'muted', '지원하는 음악 웹 플레이어에서 곡을 재생하면 바로 추천할 수 있어요.'));
+  } else now.append(h('p', 'muted', '연결한 음악 플레이어에서 곡을 재생하면 바로 추천할 수 있어요.'));
   pane.insertBefore(now, pane.querySelector('.card'));
   const form = h('form', 'card'); form.append(h('h3', '', '다른 곡이나 앨범 추천하기'));
   const link = field(form, '음악 링크', { type: 'url', required: true, placeholder: 'YouTube Music, Spotify, Apple Music 링크' });
@@ -485,6 +485,58 @@ async function profilePane(pane, revision) {
   }
 }
 
+function appConnectionsPane(pane) {
+  const connections = state.appConnections || {}, spotify = connections.spotify || {}, apple = connections.apple || {};
+  const section = card('앱 연동'); section.classList.add('flat-section', 'settings-section'); pane.append(section);
+  const preference = h('label', 'field'); preference.append(h('span', '', '내 음악을 가져올 곳'));
+  const select = h('select'); select.setAttribute('aria-label', '내 음악을 가져올 곳');
+  for (const [value, text] of [['auto', '자동 · 가장 최근 재생'], ['web', '웹 플레이어만'], ['spotify-app', 'Spotify 계정의 재생 기기'], ['apple-music-app', 'Mac Apple Music 앱']]) {
+    const option = h('option', '', text); option.value = value; select.append(option);
+  }
+  select.value = state.settings.preferredSource || 'auto';
+  select.addEventListener('change', () => task(() => request('UPDATE_SETTINGS', { patch: { preferredSource: select.value } }), select));
+  preference.append(select); section.append(preference);
+  section.append(h('p', 'muted', '웹 플레이어는 기존처럼 바로 연결돼요. 앱 연동은 아래에서 별도로 설정해 주세요.'));
+  const spotifyForm = h('form', 'app-connection'); spotifyForm.append(h('h3', '', 'Spotify 앱 · Spotify Connect'));
+  spotifyForm.append(h('p', 'muted', spotify.authorized ? `계정 연결됨 · ${spotify.detail || '재생 기기를 확인하고 있어요.'}` : spotify.detail || 'Client ID를 저장한 뒤 Spotify 계정으로 로그인해 주세요. Client Secret은 사용하지 않아요.'));
+  const clientId = field(spotifyForm, 'Spotify Client ID', { value: spotify.clientId || '', placeholder: '나중에 입력 가능', maxLength: 32, autocomplete: 'off', spellcheck: false });
+  const save = button('Client ID 저장', null, 'secondary'); save.type = 'submit';
+  spotifyForm.addEventListener('submit', event => { event.preventDefault(); task(async () => {
+    await request('SPOTIFY_CONFIGURE', { clientId: clientId.value }); spotifyForm.dataset.dirty = 'false'; notice('Client ID를 저장했어요.');
+  }, save); });
+  const redirect = field(spotifyForm, 'Spotify 앱에 등록할 Redirect URI', { value: spotify.redirectUrl || '', readOnly: true });
+  redirect.addEventListener('focus', () => redirect.select());
+  const actions = h('div', 'actions'); actions.append(save, button('URI 복사', () => navigator.clipboard.writeText(redirect.value), 'text', false));
+  const login = button(spotify.authorized ? 'Spotify 다시 연결' : 'Spotify 로그인', async () => {
+    const granted = await chrome.permissions.request({ permissions: ['identity'], origins: ['https://accounts.spotify.com/*', 'https://api.spotify.com/*'] });
+    if (!granted) throw new Error('Spotify 연동 권한을 허용해 주세요.');
+    await request('SPOTIFY_CONFIGURE', { clientId: clientId.value }); spotifyForm.dataset.dirty = 'false';
+    await request('SPOTIFY_CONNECT'); notice('Spotify 계정을 연결했어요.');
+  });
+  actions.append(login);
+  if (spotify.authorized) actions.append(button('계정 연결 해제', () => request('SPOTIFY_DISCONNECT'), 'text'));
+  spotifyForm.append(actions, h('p', 'muted', 'Spotify Developer Dashboard에서 앱을 만들고 위 URI를 그대로 등록해 주세요. 개발 모드는 허용 사용자 등록이 필요하고 재생 제어·대기열 추가에는 Premium이 필요해요. 현재 재생 기기는 휴대폰이나 다른 컴퓨터일 수도 있어요.'));
+  const docs = h('a', '', 'Spotify 앱 등록 안내'); docs.href = 'https://developer.spotify.com/dashboard'; docs.target = '_blank'; docs.rel = 'noopener noreferrer'; spotifyForm.append(docs);
+  section.append(spotifyForm);
+  const appleForm = h('form', 'app-connection'); appleForm.append(h('h3', '', 'Mac Apple Music 앱'));
+  appleForm.append(h('p', 'muted', apple.detail || 'macOS 14 이상에서 보조 프로그램 설치 후 연결해 주세요. iPhone·iPad 앱 연동은 지원하지 않아요.'));
+  const extensionId = field(appleForm, '보조 프로그램 설치 시 입력할 확장 프로그램 ID', { value: apple.extensionId || chrome.runtime.id || '', readOnly: true });
+  extensionId.addEventListener('focus', () => extensionId.select());
+  const country = field(appleForm, 'Apple Music 국가 코드', { value: apple.country || 'kr', maxLength: 2, placeholder: 'kr 또는 us', spellcheck: false });
+  appleForm.append(h('p', 'muted', '정확한 곡 링크와 커버를 찾기 위해 곡명·아티스트를 Apple 카탈로그에서 검색해요. 일치하는 곡만 방에 공유하며, 로컬 파일은 공유되지 않을 수 있어요.'));
+  const appleActions = h('div', 'actions'); appleActions.append(button('확장 ID 복사', () => navigator.clipboard.writeText(extensionId.value), 'secondary', false));
+  const connectApple = button(apple.enabled ? 'Apple Music 다시 연결' : 'Apple Music 앱 연결', null); connectApple.type = 'submit';
+  appleForm.addEventListener('submit', event => { event.preventDefault(); task(async () => {
+    const granted = await chrome.permissions.request({ permissions: ['nativeMessaging'], origins: ['https://itunes.apple.com/*'] });
+    if (!granted) throw new Error('Apple Music 연동 권한을 허용해 주세요.');
+    await request('APPLE_APP_CONNECT', { country: country.value }); appleForm.dataset.dirty = 'false'; notice('연결 상태를 확인했어요.');
+  }, connectApple); });
+  appleActions.append(connectApple);
+  if (apple.enabled) appleActions.append(button('앱 연결 해제', () => request('APPLE_APP_DISCONNECT'), 'text'));
+  const download = h('a', '', 'Mac 보조 프로그램 다운로드 · 설치 안내'); download.href = 'https://github.com/seamus08160816-droid/Sharflower/releases/tag/v0.7.0'; download.target = '_blank'; download.rel = 'noopener noreferrer';
+  appleForm.append(appleActions, download, h('p', 'muted', 'ZIP 압축 해제 → install.command 실행 → 위 확장 ID 입력 → 앱 연결 → Mac 자동화 권한 허용 순서로 설정해 주세요. 앱 재생 정보·이전/일시정지/다음·앱 열기를 지원해요. 대기열 추가와 친구 곡 동기화는 Apple Music 웹 플레이어에서 이용해 주세요.'));
+  section.append(appleForm);
+}
 function settingsPane(pane) {
   const display = card('화면 표시'); display.classList.add('flat-section', 'settings-section');
   toggle(display, '오버레이 표시', '브라우저 우하단에서 친구들의 음악을 봐요.', state.settings.overlayEnabled, value => request('UPDATE_SETTINGS', { patch: { overlayEnabled: value } }));
@@ -521,6 +573,7 @@ function settingsPane(pane) {
     if (!granted) throw new Error('허용된 웹사이트에서만 표시할 수 있어요.');
     await request('REFRESH_PERMISSION'); notice('일반 웹페이지에서도 표시해요.');
   }, 'secondary')); display.append(access);
+  appConnectionsPane(pane);
   const advanced = h('details', 'advanced-settings'); advanced.open = advancedSettingsExpanded; advanced.addEventListener('toggle', () => { if (advanced.isConnected) advancedSettingsExpanded = advanced.open; }); advanced.append(h('summary', '', '고급 설정')); pane.append(advanced);
   const form = h('form', 'card flat-section'); form.append(h('h3', '', '표시하지 않을 사이트'));
   const sites = field(form, '사이트 주소를 한 줄에 하나씩 입력하세요', { multiline: true, value: state.settings.hiddenSites.join('\n'), rows: 3, placeholder: 'example.com' });

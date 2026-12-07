@@ -1,6 +1,6 @@
 # Sharflower
 
-YouTube Music·Spotify·Apple Music 웹 플레이어의 음악을 함께 보는 Chrome 확장 프로그램과 방 공유 서버입니다. 우하단의 현재 곡 커버 옆에 추천 커버가 희미하게 겹쳐 보이며, 추천은 같은 방 전체에 공유됩니다.
+YouTube Music·Spotify·Apple Music 웹 플레이어와 Spotify 앱·Mac Apple Music 앱의 음악을 함께 보는 Chrome 확장 프로그램과 방 공유 서버입니다. 우하단의 현재 곡 커버 옆에 추천 커버가 희미하게 겹쳐 보이며, 추천은 같은 방 전체에 공유됩니다.
 
 테마는 제공된 캡처의 밝은 노란색을 기준으로 한 **#FFE447**입니다. 버튼·선택 메뉴·토글·아이콘에 적용하고, 밝은 노란색 위에는 짙은 글자를 사용합니다.
 
@@ -17,6 +17,29 @@ YouTube Music·Spotify·Apple Music 웹 플레이어의 음악을 함께 보는 
 **설정 → 다른 앱 위에 표시 → 항상 위 창 설정**을 누른 뒤, 연결 화면에서 **항상 위 창 열기**를 누릅니다. Chrome의 항상 위 창에 내 곡·친구들의 음악·재생 제어를 표시하며 다른 탭이나 앱을 사용해도 계속 갱신합니다. 웹페이지 오버레이 표시를 꺼도 이 창은 사용할 수 있습니다.
 
 창의 위쪽을 드래그해 화면 우하단에 배치할 수 있습니다. Chrome이 창의 정확한 화면 좌표를 확장에서 강제로 지정하는 것은 허용하지 않습니다. 연결 탭과 Chrome은 열어 두어야 하며, 닫거나 브라우저를 다시 시작한 뒤에는 열기 버튼을 다시 눌러야 합니다. [Chrome의 항상 위 창 기능과 제한](https://developer.chrome.com/docs/web-platform/document-picture-in-picture)
+
+## Spotify 앱 연동
+
+**설정 → 앱 연동 → Spotify Client ID**는 비워 두고 나중에 입력해도 됩니다. 기존 웹 플레이어는 Client ID 없이 계속 동작합니다.
+
+1. [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)에서 앱을 만듭니다.
+2. 확장 프로그램 설정창의 **Redirect URI**를 그대로 Spotify 앱에 등록하고, **Client ID**를 저장합니다. Client Secret은 사용하지 않습니다.
+3. **Spotify 로그인**을 누르고 재생 정보 읽기·재생 제어 권한을 허용합니다. Spotify 앱에서 음악을 한 번 재생합니다.
+4. **내 음악을 가져올 곳**에서 자동 또는 Spotify 계정의 재생 기기를 선택합니다. Spotify Connect의 현재 기기를 사용하므로 휴대폰이나 다른 컴퓨터에서 듣는 곡도 표시될 수 있습니다. 재생 기기를 임의로 바꾸거나 다른 기기로 전송하지 않습니다.
+
+현재 곡·커버 공유, 재생/일시정지/이전/다음, 같은 플랫폼의 **곡** 대기열 추가와 친구 곡 동기화를 지원합니다. 대기열은 기존 Spotify 대기열 뒤에 추가하며 앨범 추가는 Spotify에서 직접 합니다. 동기화는 곡과 재생 상태를 따라가며 재생 시각은 맞추지 않습니다. 계정의 재생 기기를 원격으로 앞으로 가져올 수 없으므로 내 곡을 클릭하면 직접 열도록 안내합니다. 비공개 세션, 로컬 파일과 팟캐스트는 공유하지 않습니다.
+
+Spotify 재생 제어에는 Premium이 필요합니다. 새 개발 모드 앱에는 앱 소유자 Premium과 허용 사용자 등록 등 제한이 있으므로 친구도 Dashboard에서 등록해야 할 수 있습니다. 일반 공개 배포를 위한 확대 할당량은 별도 심사가 필요합니다. [Spotify 할당량 안내](https://developer.spotify.com/documentation/web-api/concepts/quota-modes), [재생 제어](https://developer.spotify.com/documentation/web-api/reference/start-a-users-playback)
+
+로그인은 [OAuth Authorization Code + PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow)를 사용하며, 토큰은 신뢰된 확장 프로그램의 로컬 저장소에만 보관하고 방 서버나 웹페이지로 보내지 않습니다. 연결 해제는 로컬 토큰만 지웁니다. Spotify에서 앱 권한까지 취소하려면 Spotify 계정의 앱 관리에서 제거하세요. 압축 해제 설치의 확장 ID는 설치 경로에 따라 다를 수 있으므로 각 설치의 URI를 등록해야 합니다. 방 유지를 위해 기존 확장을 삭제하거나 설치 경로를 바꾸지 마세요.
+
+## Mac Apple Music 앱 연동
+
+macOS 14 이상 Apple Silicon·Intel용 보조 프로그램을 별도로 설치합니다. **[설치와 지원 범위](native/apple-music/README.md)**를 확인하세요. 확장 프로그램의 **설정 → 앱 연동**에서 확장 ID를 복사하고, 보조 프로그램 ZIP의 **install.command**를 실행해 등록한 뒤 **Apple Music 앱 연결**을 누릅니다. Mac 자동화 권한 허용이 필요합니다. 현재 빌드는 개발용 ad hoc 서명이며 Apple 공증 전입니다.
+
+재생 정보 공유·기본 재생 제어·음악 앱 열기를 지원합니다. 곡명·아티스트로 Apple 카탈로그를 검색하고 앨범·길이까지 일치하는 단일 곡만 공개 링크로 공유합니다. 찾지 못한 곡은 기본 제어만 가능하며 임의 링크로 공유하지 않습니다. Mac 앱의 대기열 추가·친구 곡 동기화는 지원하지 않으며 기존 Apple Music 웹 플레이어를 이용하면 됩니다. iPhone·iPad 및 Windows의 Apple Music 앱 연동은 포함하지 않습니다.
+
+Spotify와 Apple Music 앱 연결을 해제하거나 버전을 업데이트해도 방·프로필·참여 기록은 유지됩니다.
 
 ## 공용 서버
 
@@ -125,6 +148,7 @@ npm start
 ```sh
 npm run check
 npm test
+npm run package:native # macOS Swift 도구로 Apple Music 보조 프로그램 빌드
 ```
 
 서버·상태·워커 테스트, 화면 UI 테스트, **실제 확장 프로그램을 로드하는 Chrome 통합 테스트**를 포함합니다. 설치된 Chrome/Chromium을 자동 탐색하며 `SHARFLOWER_CHROME`으로 실행 파일 경로를 직접 지정할 수도 있습니다. 브라우저가 없으면 브라우저 검증만 건너뜁니다. 로컬 포트를 열고 최근 버전의 Chrome을 실행할 수 있는 환경이 필요합니다.
