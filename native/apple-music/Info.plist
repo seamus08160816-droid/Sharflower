@@ -5,8 +5,8 @@
 <key>CFBundleName</key><string>Sharflower Music Bridge</string>
 <key>CFBundleExecutable</key><string>sharflower-music-host</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.7.0</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>0.8.0</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>Sharflower가 음악 앱에서 재생 중인 곡을 친구에게 공유하고 사용자가 누른 재생 버튼을 전달합니다.</string>

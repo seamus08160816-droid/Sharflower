@@ -4,7 +4,7 @@ YouTube Music·Spotify·Apple Music 웹 플레이어와 Spotify 앱·Mac Apple M
 
 테마는 제공된 캡처의 밝은 노란색을 기준으로 한 **#FFE447**입니다. 버튼·선택 메뉴·토글·아이콘에 적용하고, 밝은 노란색 위에는 짙은 글자를 사용합니다.
 
-현재 릴리스 버전은 **0.7.0**입니다. 다중 방 참여·방장 양도·방 선택 점 버튼을 포함한 [최종 릴리스 및 설치 ZIP](https://github.com/seamus08160816-droid/Sharflower/releases/tag/v0.7.0)에서 받을 수 있습니다.
+현재 릴리스 버전은 **0.8.0**입니다. 재생 위치 동기화·Spotify 계정·Mac Apple Music 앱 연동을 포함한 [최종 릴리스 및 설치 ZIP](https://github.com/seamus08160816-droid/Sharflower/releases/tag/v0.8.0)에서 받을 수 있습니다.
 
 > **모든 Chrome 창에서 보려면 웹사이트 표시 권한을 승인하세요.**
 >
@@ -176,7 +176,7 @@ npm run check
 npm run package
 ```
 
-`dist/sharflower-0.7.0.zip`과 SHA-256 확인 파일을 생성합니다. ZIP에는 확장 프로그램의 실행 파일과 아이콘만 포함하며 서버·테스트·데이터베이스·기기 토큰은 포함하지 않습니다. 친구와 사용할 때는 ZIP을 압축 해제해 설치하고 이름을 입력한 뒤 같은 방 코드로 참여합니다.
+`dist/sharflower-0.8.0.zip`과 SHA-256 확인 파일을 생성합니다. ZIP에는 확장 프로그램의 실행 파일과 아이콘만 포함하며 서버·테스트·데이터베이스·기기 토큰은 포함하지 않습니다. 친구와 사용할 때는 ZIP을 압축 해제해 설치하고 이름을 입력한 뒤 같은 방 코드로 참여합니다.
 
 아이콘 원본은 `extension/icons/flower.svg`입니다. 아이콘을 수정한 경우 `npm run icons`로 PNG를 다시 만들 수 있습니다. 이미 PNG가 포함되어 있으므로 일반 설치·패키징에 Chrome 실행은 필요하지 않습니다.
 

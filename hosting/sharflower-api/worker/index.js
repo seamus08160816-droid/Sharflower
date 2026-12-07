@@ -47,7 +47,7 @@ export async function handleRequest(request, env, options = {}) {
     }
     if (method === 'OPTIONS') { headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type'); headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS'); return new Response(null, { status: 204, headers }); }
     if (method === 'GET' && path === '/') { headers.set('Content-Type', 'text/html; charset=utf-8'); headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); return new Response(page, { headers }); }
-    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.7.0', maxRooms: 5, playbackTiming: true, reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
+    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.8.0', maxRooms: 5, playbackTiming: true, reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
     if (!path.startsWith('/v1/')) fail(404, '요청한 기능을 찾을 수 없습니다.');
     if (!env.DB) fail(503, '공유 서버를 준비하고 있습니다.');
     const db = env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;

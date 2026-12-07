@@ -1,4 +1,4 @@
-# Sharflower Mac Apple Music 보조 프로그램 0.7.0
+# Sharflower Mac Apple Music 보조 프로그램 0.8.0
 
 macOS 14 이상, Apple Silicon 및 Intel Mac, Google Chrome을 지원합니다. Node.js는 필요하지 않습니다. iPhone·iPad와 Windows의 Apple Music 앱은 지원하지 않습니다.
 

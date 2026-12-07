@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sharflower",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "같은 방 친구들의 재생 음악과 추천곡을 확인합니다.",
   "minimum_chrome_version": "120",
   "permissions": [

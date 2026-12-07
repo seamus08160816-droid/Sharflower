@@ -7,16 +7,17 @@ import { tmpdir } from 'node:os';
 import { chromium, expect } from '@playwright/test';
 import { findChrome } from '../scripts/chrome.js';
 import { attachPopup } from './helpers/popup.js';
+const version = JSON.parse(await readFile(new URL('../package.json', import.meta.url))).version;
 let root, binary, extraction;
 after(async () => { if (extraction) await rm(extraction, { recursive: true, force: true }); });
 async function built(t) {
   if (process.platform !== 'darwin') { t.skip('Native Apple Music host requires macOS.'); return false; }
   if (root) return true;
-  const archive = resolve('dist/sharflower-apple-music-0.7.0-macos.zip');
+  const archive = resolve(`dist/sharflower-apple-music-${version}-macos.zip`);
   try { await access(archive); } catch { t.skip('Run npm run package:native before native host checks.'); return false; }
   extraction = await mkdtemp(join(tmpdir(), 'sharflower-native-artifact-'));
   const unpack = spawnSync('ditto', ['-x', '-k', archive, extraction], { encoding: 'utf8' }); assert.equal(unpack.status, 0, unpack.stderr);
-  root = join(extraction, 'sharflower-apple-music-0.7.0-macos'); binary = join(root, 'Sharflower Music Bridge.app/Contents/MacOS/sharflower-music-host');
+  root = join(extraction, `sharflower-apple-music-${version}-macos`); binary = join(root, 'Sharflower Music Bridge.app/Contents/MacOS/sharflower-music-host');
   return true;
 }
 function frame(value) { const data = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(4); header.writeUInt32LE(data.length); return Buffer.concat([header, data]); }

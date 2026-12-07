@@ -533,7 +533,7 @@ function appConnectionsPane(pane) {
   }, connectApple); });
   appleActions.append(connectApple);
   if (apple.enabled) appleActions.append(button('앱 연결 해제', () => request('APPLE_APP_DISCONNECT'), 'text'));
-  const download = h('a', '', 'Mac 보조 프로그램 다운로드 · 설치 안내'); download.href = 'https://github.com/seamus08160816-droid/Sharflower/releases/tag/v0.7.0'; download.target = '_blank'; download.rel = 'noopener noreferrer';
+  const download = h('a', '', 'Mac 보조 프로그램 다운로드 · 설치 안내'); download.href = `https://github.com/seamus08160816-droid/Sharflower/releases/tag/v${chrome.runtime.getManifest?.()?.version || '0.8.0'}`; download.target = '_blank'; download.rel = 'noopener noreferrer';
   appleForm.append(appleActions, download, h('p', 'muted', 'ZIP 압축 해제 → install.command 실행 → 위 확장 ID 입력 → 앱 연결 → Mac 자동화 권한 허용 순서로 설정해 주세요. 앱 재생 정보·이전/일시정지/다음·앱 열기를 지원해요. 대기열 추가와 친구 곡 동기화는 Apple Music 웹 플레이어에서 이용해 주세요.'));
   section.append(appleForm);
 }
