@@ -83,6 +83,7 @@ export class AppleMusicApp {
     metadata.state = latest.state;
     return { detail: track ? `${metadata.title} · ${metadata.artist}` : '카탈로그에서 정확히 일치하는 곡을 찾지 못했어요. 기본 재생 제어만 사용할 수 있어요.',
       source: { kind: 'app', provider: 'apple-music', platform: 'apple-music', documentId: String(status.session),
+        timing: track && Number.isFinite(latest.position) && latest.duration > 0 ? { positionMs: latest.position * 1000, durationMs: latest.duration * 1000, rate: 1, sampledAt: Date.now() } : null,
         nativeTrackId: metadata.persistentId, label: 'Mac Apple Music', track, state: track ? metadata.state : 'unknown',
         capabilities: { play: true, previous: true, next: true, queue: false, sync: false },
         queueReason: 'Mac Apple Music 앱의 대기열 추가는 지원되지 않아요. Apple Music 웹 플레이어를 이용해 주세요.' } };

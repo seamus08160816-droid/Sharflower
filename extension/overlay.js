@@ -247,7 +247,7 @@
       const profile = this.el('button', 'profile-link', '프로필 보기'); profile.type = 'button';
       profile.addEventListener('click', () => { this.closeSongMenu(); this.action('profile', { userId }); });
       const follow = this.el('button', 'follow-control', '동기화'); follow.type = 'button';
-      const followHelp = this.el('p', 'follow-help', '곡 변경과 재생 상태를 따라가요. 내 재생 버튼을 누르면 해제돼요.');
+      const followHelp = this.el('p', 'follow-help', '곡·재생 상태와 지원하는 플레이어의 재생 위치를 맞춰요. 내 재생 버튼을 누르면 해제돼요.');
       follow.addEventListener('click', async () => {
         if (this.followPending) return;
         const active = this.state.following?.active && this.state.following.userId === userId;
@@ -498,7 +498,7 @@
       if (own && this.state.following?.active) {
         const following = this.state.following;
         p.followStatus.textContent = `${following.displayName} · ${following.status === 'waiting' ? '재생 대기' : '동기화 중'}`;
-        p.followStatus.title = `${following.displayName} 동기화 중지`;
+        p.followStatus.title = `${following.displayName} 동기화 중지 · ${following.positionSynced ? '재생 위치 맞춤' : '재생 위치 정보가 없거나 위치 맞춤을 지원하지 않아 곡과 재생 상태만 동기화해요.'}`;
       }
       if (own) {
         const capabilities = this.state.controls || {};

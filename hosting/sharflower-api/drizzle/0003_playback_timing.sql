@@ -1,0 +1,1 @@
+ALTER TABLE playback ADD COLUMN timing TEXT;

@@ -100,6 +100,51 @@ test('listen-along player adapters: confirmed native operations and cancellation
     assert.equal(await page.evaluate(() => window.__sharflowerFollowBusy), null);
   });
 
+  await t.test('YouTube aligns after delayed loading, advances playing time and preserves a paused position', async () => {
+    await page.goto('https://music.youtube.com/');
+    await page.evaluate(() => {
+      const player = document.createElement('div'); player.id = 'movie_player'; document.body.append(player);
+      window.native = { id: 'fixture0001', state: 1, position: 0, at: performance.now(), rate: 1, seeks: [] };
+      const position = () => native.position + (native.state === 1 ? (performance.now() - native.at) / 1000 * native.rate : 0);
+      Object.assign(player, { getVideoData: () => ({ video_id: native.id }), getPlayerState: () => native.state,
+        getCurrentTime: position, getDuration: () => 300, setPlaybackRate(value) { native.position = position(); native.at = performance.now(); native.rate = value; },
+        loadVideoById(value) { native.loadStart = value.startSeconds; setTimeout(() => { native.id = value.videoId; native.position = value.startSeconds; native.at = performance.now(); native.state = 1; }, 400); },
+        seekTo(value) { native.seeks.push(value); native.position = value; native.at = performance.now(); },
+        playVideo() { native.at = performance.now(); native.state = 1; }, pauseVideo() { native.position = position(); native.state = 2; } });
+    });
+    const timing = { positionMs: 65_000, durationMs: 300_000, rate: 1, sampledAt: Date.now() - 2000 };
+    const result = await page.evaluate(syncPlaybackInPage, { ...args('youtube-music', 'fixture0002'), timing });
+    assert.equal(result.positionSynced, true); assert.ok(await page.evaluate(() => native.seeks.at(-1) >= 67.35 && native.seeks.at(-1) < 69));
+    const paused = await page.evaluate(syncPlaybackInPage, { ...args('youtube-music', 'fixture0002', 'paused'), timing: { ...timing, positionMs: 42_000 } });
+    assert.equal(paused.positionSynced, true); assert.equal(await page.evaluate(() => native.position), 42); assert.equal(await page.evaluate(() => native.state), 2);
+  });
+  await t.test('Apple Music seeks only after the requested item is ready and confirms its time', async () => {
+    await page.goto('https://music.apple.com/kr/browse');
+    await page.evaluate(() => {
+      window.native = { nowPlayingItem: { id: '1' }, isAuthorized: true, isPlaying: false, currentPlaybackTime: 0, currentPlaybackDuration: 300,
+        async setQueue({ song }) { await new Promise(resolve => setTimeout(resolve, 250)); this.nowPlayingItem = { id: song }; },
+        async play() { this.isPlaying = true; }, async pause() { this.isPlaying = false; },
+        async seekToTime(time) { this.seekItem = this.nowPlayingItem.id; this.currentPlaybackTime = time; } };
+      window.MusicKit = { getInstance: () => native };
+    });
+    const result = await page.evaluate(syncPlaybackInPage, { ...args('apple-music', '2'), timing: { positionMs: 90_000, durationMs: 300_000, rate: 1, sampledAt: Date.now() - 1000 } });
+    assert.equal(result.positionSynced, true); assert.equal(await page.evaluate(() => native.seekItem), '2'); assert.ok(await page.evaluate(() => native.currentPlaybackTime >= 91.2));
+  });
+  await t.test('Spotify native progress input seeks the exact track without changing playback state', async () => {
+    await setupSpotify();
+    await page.evaluate(() => {
+      const position = document.createElement('span'); position.dataset.testid = 'playback-position'; position.textContent = '0:00';
+      const duration = document.createElement('span'); duration.dataset.testid = 'playback-duration'; duration.textContent = '5:00';
+      const slider = document.createElement('input'); slider.type = 'range'; slider.min = '0'; slider.max = '300'; slider.step = '.01'; slider.dataset.testid = 'playback-progressbar';
+      slider.onchange = () => { const time = Number(slider.value); position.textContent = `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`; native.seek = time; };
+      document.body.append(position, duration, slider);
+    });
+    const result = await page.evaluate(syncPlaybackInPage, { ...args('spotify', '0000000000000000000001', 'paused'), timing: { positionMs: 75_000, durationMs: 300_000, rate: 1, sampledAt: Date.now() - 5000 } });
+    assert.equal(result.positionSynced, true); assert.equal(await page.evaluate(() => native.seek), 75); assert.equal(await page.evaluate(() => native.playing), false);
+    await page.locator('[data-testid=playback-progressbar]').evaluate(element => element.remove());
+    assert.equal((await page.evaluate(syncPlaybackInPage, { ...args('spotify', '0000000000000000000001', 'paused'), timing: { positionMs: 90_000, durationMs: 300_000, rate: 1, sampledAt: Date.now() } })).positionSynced, false, 'unavailable seek controls do not claim a position match');
+  });
+
   await t.test('wrong host, invalid IDs, and concurrent queue mutations cannot operate the player', async () => {
     assert.equal((await page.evaluate(syncPlaybackInPage, args('apple-music', '2'))).ok, false);
     assert.equal((await page.evaluate(syncPlaybackInPage, args('spotify', '../bad'))).ok, false);

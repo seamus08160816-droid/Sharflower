@@ -37,9 +37,9 @@ test('native extension: profile follow, continuous changes, stop/manual override
   socket = new WebSocket(base.replace('http:', 'ws:') + '/realtime');
   await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
   socket.send(JSON.stringify({ type: 'auth', token: friend.token }));
-  const publish = (suffix, state = 'playing', sourceUrl = `https://music.youtube.com/watch?v=fixture000${suffix}`) => api('/v1/playback', friend.token, 'POST', {
-    state, track: { title: `Friend song ${suffix}`, artist: 'Artist', sourceUrl } });
-  await publish('2');
+  const publish = (suffix, state = 'playing', sourceUrl = `https://music.youtube.com/watch?v=fixture000${suffix}`, timing = null) => api('/v1/playback', friend.token, 'POST', {
+    state, timing, track: { title: `Friend song ${suffix}`, artist: 'Artist', sourceUrl } });
+  await publish('2', 'playing', undefined, { positionMs: 12_000, durationMs: 30_000, rate: 1 });
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(member => member.id === friend.state.self.id)?.online).toBe(true);
   await music.bringToFront();
   const root = music.locator('#sharflower-root'), own = root.locator(`[data-user-id="${initial.self.id}"]`), other = root.locator(`[data-user-id="${friend.state.self.id}"]`);
@@ -47,11 +47,18 @@ test('native extension: profile follow, continuous changes, stop/manual override
   await root.getByRole('button', { name: '동기화', exact: true }).click();
   await expect.poll(() => music.evaluate(() => fixture.index)).toBe(1);
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).following.status).toBe('following');
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).following.positionSynced).toBe(true);
+  assert.ok(await music.evaluate(() => fixture.position >= 12 && fixture.position < 16), 'start at the friend position including transport and player delay');
   await expect.poll(() => settings.evaluate(async () => (await chrome.storage.local.get('listenAlong')).listenAlong?.userId)).toBe(friend.state.self.id);
   const workerCdp = await context.newCDPSession(settings);
   await workerCdp.send('ServiceWorker.enable'); await workerCdp.send('ServiceWorker.stopAllWorkers');
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).following.status).toBe('following');
   assert.equal((await rpc({ type: 'GET_APP' })).following.userId, friend.state.self.id);
+  await publish('2', 'playing', undefined, { positionMs: 21_000, durationMs: 30_000, rate: 1 });
+  await expect.poll(() => music.evaluate(() => fixture.position >= 21 && fixture.position < 24)).toBe(true);
+  await publish('2', 'paused', undefined, { positionMs: 19_000, durationMs: 30_000, rate: 1 });
+  await expect.poll(() => music.evaluate(() => fixture.paused && Math.abs(fixture.position - 19) < .2)).toBe(true);
+  await expect.poll(async () => { const published = await api('/v1/state', friend.token); const timing = published.members.find(member => member.id === initial.self.id).playback.timing; return timing && timing.positionMs >= 12_000; }).toBe(true);
   await music.keyboard.press('Escape');
   await expect(own.getByRole('button', { name: '동기화 중지', exact: true })).toBeVisible();
   await publish('2', 'paused'); await expect.poll(() => music.evaluate(() => fixture.paused)).toBe(true);

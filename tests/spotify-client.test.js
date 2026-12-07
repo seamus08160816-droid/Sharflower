@@ -86,3 +86,14 @@ test('uncertain network failures do not repeat skips and canceled follow does no
   const controller = new AbortController(); controller.abort();
   await assert.rejects(spotify.follow({ sourceUrl: `https://open.spotify.com/track/${trackId}` }, 'playing', 'desktop', controller.signal)); assert.equal(writes, 1);
 });
+
+test('Spotify app starts at the projected position and seeks paused tracks without resuming them', async () => {
+  const writes = [];
+  const { spotify } = client(async (url, options) => { if (options.method === 'GET') return Response.json(playback()); writes.push({ url, options }); return new Response(null, { status: 204 }); }, { accessToken: 'valid', expiresAt: 1e9 });
+  await spotify.init();
+  const track = { sourceUrl: `https://open.spotify.com/track/${trackId}` }, timing = { positionMs: 30_000, durationMs: 200_000, rate: 1, sampledAt: 98_000 };
+  assert.equal((await spotify.follow(track, 'playing', 'desktop', undefined, timing)).positionSynced, true);
+  assert.equal(JSON.parse(writes[0].options.body).position_ms, 32_000);
+  await spotify.follow(track, 'paused', 'desktop', undefined, timing);
+  assert.match(writes[1].url, /pause\?/); assert.match(writes[2].url, /seek\?.*position_ms=30000/);
+});

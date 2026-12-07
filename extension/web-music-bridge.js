@@ -23,6 +23,7 @@
             sourceUrl: `https://music.apple.com/${country}/song/${id}`,
             coverUrl: artwork.replace(/\{w\}|\{h\}/g, '300').replace(/\{f\}/g, 'jpg').replace(/\{c\}/g, 'bb') || value.coverUrl,
             state: typeof player.isPlaying === 'boolean' ? player.isPlaying ? 'playing' : 'paused' : value.state,
+            duration: player.currentPlaybackDuration ?? item?.playbackDuration ?? (Number.isFinite(a?.durationInMillis) ? a.durationInMillis / 1000 : undefined), sampledAt: Date.now(), rate: 1,
             position: Number.isFinite(position) ? Math.max(0, Math.round(position * 10) / 10) : undefined,
             canSync: player.isAuthorized !== false && ['setQueue', 'play', 'pause'].every(key => typeof player[key] === 'function'),
             canQueue: player.isAuthorized !== false && typeof player.playNext === 'function' };

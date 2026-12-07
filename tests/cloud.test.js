@@ -26,6 +26,7 @@ test('cloud D1 persists room-wide recommendations, profiles, playback and expiri
   sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0000_sharflower.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0001_reactions.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0002_multiple_rooms.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0003_playback_timing.sql', import.meta.url), 'utf8'));
   t.after(() => sqlite.close()); const env = { DB: new D1(sqlite) }; let now = 1800000000000;
   async function call(path, method = 'GET', body, token, status = 200, headers = {}) {
     const response = await handleRequest(new Request(`https://sharflower.test${path}`, { method, headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }), env, { now });
@@ -86,6 +87,7 @@ test('cloud accepts mixed-platform room playback and album recommendations witho
   sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0000_sharflower.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0001_reactions.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0002_multiple_rooms.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0003_playback_timing.sql', import.meta.url), 'utf8'));
   t.after(() => sqlite.close()); const env = { DB: new D1(sqlite) };
   async function call(path, method = 'GET', body, token, status = 200) {
     const response = await handleRequest(new Request(`https://sharflower.test${path}`, { method, headers: token ? { Authorization: `Bearer ${token}` } : {}, ...(body ? { body: JSON.stringify(body) } : {}) }), env);
@@ -107,7 +109,7 @@ test('cloud accepts mixed-platform room playback and album recommendations witho
 
 test('cloud state retries if membership changes between selecting the room and reading its members', async t => {
   const sqlite = new DatabaseSync(':memory:'); sqlite.exec('PRAGMA foreign_keys = ON');
-  for (const migration of ['0000_sharflower', '0001_reactions', '0002_multiple_rooms']) sqlite.exec(readFileSync(new URL(`../hosting/sharflower-api/drizzle/${migration}.sql`, import.meta.url), 'utf8'));
+  for (const migration of ['0000_sharflower', '0001_reactions', '0002_multiple_rooms', '0003_playback_timing']) sqlite.exec(readFileSync(new URL(`../hosting/sharflower-api/drizzle/${migration}.sql`, import.meta.url), 'utf8'));
   t.after(() => sqlite.close()); const db = new D1(sqlite), env = { DB: db };
   let leaveDuringRead = false, guestId;
   const prepare = db.prepare.bind(db);

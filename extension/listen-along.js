@@ -1,11 +1,12 @@
+import { positionAt } from './playback-timing.js';
 export class ListenAlong {
-  constructor({ getContext, apply, cancel = () => {}, persist = () => {}, onChange = () => {}, id = () => crypto.randomUUID() }) {
-    Object.assign(this, { getContext, apply, cancel, persist, onChange, id });
+  constructor({ getContext, apply, cancel = () => {}, persist = () => {}, onChange = () => {}, id = () => crypto.randomUUID(), now = Date.now }) {
+    Object.assign(this, { getContext, apply, cancel, persist, onChange, id, now });
     this.status = 'off'; this.error = ''; this.canceling = Promise.resolve();
   }
   view() {
     return { active: Boolean(this.session), userId: this.session?.userId, displayName: this.session?.displayName,
-      roomId: this.session?.roomId, status: this.status, error: this.error, errorId: this.errorId, errorAt: this.errorAt };
+      roomId: this.session?.roomId, positionSynced: Boolean(this.positionSynced), status: this.status, error: this.error, errorId: this.errorId, errorAt: this.errorAt };
   }
   changed() { this.onChange(this.view()); }
   start(userId) {
@@ -16,6 +17,7 @@ export class ListenAlong {
     this.stop();
     this.session = { id: this.id(), userId, displayName: friend.displayName, roomId: context.roomId, server: context.server,
       accountId: context.accountId, platform: context.source.platform, sourceTabId: context.source.tabId };
+    this.observedTiming = null; this.observedSignature = null; this.positionSynced = false; this.appliedAt = 0;
     this.applied = null; this.status = 'syncing'; this.error = ''; this.errorId = null;
     this.persist(this.session); this.changed(); this.update(); return this.view();
   }
@@ -29,7 +31,7 @@ export class ListenAlong {
     this.canceling = Promise.resolve(this.cancel(this.current)).catch(() => {});
   }
   stop(reason = '') {
-    this.abortCurrent(); this.session = null; this.pending = null; this.applied = null; this.status = 'off';
+    this.abortCurrent(); this.session = null; this.pending = null; this.applied = null; this.observedTiming = null; this.positionSynced = false; this.status = 'off';
     this.error = reason; this.errorId = reason ? this.id() : null;
     this.errorAt = reason ? Date.now() : null;
     this.persist(null); this.changed(); return this.view();
@@ -58,11 +60,21 @@ export class ListenAlong {
     }
     const state = friend.playback.state === 'playing' ? 'playing' : 'paused';
     const signature = `${friend.playback.track.sourceUrl}:${state}`;
-    if (this.current?.session.id === session.id && this.current.signature === signature && !this.current.controller.signal.aborted) return;
-    if (!this.current && !this.pending && signature === this.applied) return;
+    const now = this.now(), incoming = friend.playback.timing;
+    const target = positionAt(incoming, state, now);
+    if (target == null && this.positionSynced) { this.positionSynced = false; this.changed(); }
+    const previous = this.observedSignature === signature ? positionAt(this.observedTiming, state, now) : null;
+    const firstTiming = target != null && previous == null;
+    const seeked = target != null && previous != null && (Math.abs(target - previous) > 2000 || incoming.rate !== this.observedTiming.rate);
+    this.observedTiming = target != null ? { ...incoming } : null; this.observedSignature = signature;
+    const ownPosition = context.source.track?.sourceUrl === friend.playback.track.sourceUrl && context.source.timing?.sampledAt > this.appliedAt ? positionAt(context.source.timing, context.source.state, now) : null;
+    const drifted = this.positionSynced && now - this.appliedAt > 10_000 && ownPosition != null && target != null && Math.abs(ownPosition - target) > 3000;
+    const needsPosition = firstTiming || seeked || drifted;
+    if (this.current?.session.id === session.id && this.current.signature === signature && !this.current.controller.signal.aborted && !seeked && !firstTiming) return;
+    if (!this.current && !this.pending && signature === this.applied && !needsPosition) return;
     this.abortCurrent();
     this.pending = { session: { ...session }, source: { ...context.source }, track: { ...friend.playback.track }, state, signature,
-      operationId: this.id(), controller: new AbortController() };
+      timing: target != null ? { ...incoming } : null, operationId: this.id(), controller: new AbortController() };
     this.drain();
   }
   async drain() {
@@ -76,7 +88,7 @@ export class ListenAlong {
         try {
           const result = await this.apply(job);
           if (!job.controller.signal.aborted && this.session?.id === job.session.id) {
-            this.applied = job.signature; this.status = result?.waiting ? 'waiting' : 'following'; this.changed();
+            this.applied = job.signature; this.appliedAt = this.now(); this.positionSynced = result?.positionSynced === true; this.status = result?.waiting ? 'waiting' : 'following'; this.changed();
           }
         } catch (error) {
           if (!job.controller.signal.aborted && this.session?.id === job.session.id) this.stop(error.message || '동기화를 이어갈 수 없어요.');

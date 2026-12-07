@@ -15,3 +15,5 @@ D1 마이그레이션은 Sites 배포 과정에서 적용합니다. 배포는 Si
 곡 반응은 `worker/reactions.js`에서 처리합니다. 이 파일은 상위 `server/reactions.js`에서 검사·패키징 시 동기화되므로 원본을 수정합니다. `0001_reactions.sql`은 받은 반응을 보존하고 방 전체 효과에는 최신 15초만 전달합니다. `GET /v1/reactions/received`는 인증된 본인 이력만 반환합니다.
 
 `worker/rooms.js`는 상위 `server/rooms.js`에서 동기화합니다. `0002_multiple_rooms.sql`은 기존 참여를 보존해 최대 5개 방 참여와 서버 저장 방 선택을 지원합니다. `POST /v1/rooms/switch`는 참여한 방만 선택하며 `POST /v1/rooms/transfer`는 현재 방장과 같은 방 참여자를 검증해 권한을 넘깁니다. 기존 마이그레이션은 수정하지 않습니다.
+
+`0003_playback_timing.sql`은 기존 재생 행에 nullable `timing` 열만 추가합니다. 위치·곡 길이·재생 배속을 현재 곡과 연결하고 기존 `received_at`을 서버 기준 시각으로 사용합니다. 클라이언트 시각은 저장하지 않으며, 위치 정보가 없는 이전 클라이언트도 계속 동작합니다. `worker/timing.js`는 상위 `extension/playback-timing.js`에서 검사·패키징 시 동기화합니다.

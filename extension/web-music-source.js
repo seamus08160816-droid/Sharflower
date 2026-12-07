@@ -3,7 +3,7 @@
   globalThis.__sharflowerWebSource = true;
   const platform = location.hostname === 'open.spotify.com' ? 'spotify' : location.hostname === 'music.apple.com' ? 'apple-music' : null;
   if (!platform) return;
-  let metadata = {}, sequence = 0, timer, last = '';
+  let metadata = {}, sequence = 0, timer, last = '', lastSentAt = 0, lastTiming;
   const first = (root, selectors, accept = Boolean) => selectors.map(selector => root?.querySelector(selector)).find(accept);
   const visible = node => Boolean(node && !node.hidden && node.getAttribute('aria-hidden') !== 'true' && (!node.getClientRects || node.getClientRects().length > 0));
   const usable = node => visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
@@ -13,6 +13,7 @@
       previous: document.querySelector('[data-testid="playback-control-item-skip"].previous button, .skip.previous button, [data-testid="previous-track"], .playback-controls__prev-btn'),
       next: document.querySelector('[data-testid="playback-control-item-skip"].next button, .skip.next button, [data-testid="next-track"], .playback-controls__next-btn') };
   }
+  const seconds = value => { const text = String(value || '').trim(); return /^\d{1,3}:\d{2}(?::\d{2})?$/.test(text) ? text.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) : NaN; };
   function read() {
     const controls = buttons(); const media = document.querySelector('audio, video');
     const root = platform === 'spotify' ? first(document, ['[data-testid="now-playing-widget"]', '[data-testid="now-playing-bar"]', 'footer']) : first(document, ['.lcd', 'amp-playback-controls', '[data-testid="now-playing"]']);
@@ -47,13 +48,19 @@
     }
     else if (media) state = media.ended ? 'stopped' : media.paused ? 'paused' : media.readyState >= 3 ? 'playing' : 'unknown';
     if (!track || !['playing', 'paused', 'stopped'].includes(state)) state = 'unknown';
-    return { track, state, capabilities: { sync: Boolean(track && state !== 'unknown' && (platform === 'apple-music' ? metadata.canSync : usable(controls.play))), play: usable(controls.play), previous: usable(controls.previous), next: usable(controls.next),
+    const position = platform === 'spotify' ? seconds(document.querySelector('[data-testid=playback-position], .playback-bar__progress-time-elapsed')?.textContent) : metadata.position;
+    const duration = platform === 'spotify' ? seconds(document.querySelector('[data-testid=playback-duration], .playback-bar__progress-time-remaining')?.textContent) : metadata.duration;
+    const timing = track && Number.isFinite(position) && Number.isFinite(duration) && duration > 0 ? { positionMs: position * 1000, durationMs: duration * 1000, rate: metadata.rate || 1, sampledAt: platform === 'spotify' ? Date.now() : metadata.sampledAt || Date.now() } : null;
+    return { track, state, timing, capabilities: { sync: Boolean(track && state !== 'unknown' && (platform === 'apple-music' ? metadata.canSync : usable(controls.play))), play: usable(controls.play), previous: usable(controls.previous), next: usable(controls.next),
       queue: Boolean(track && state !== 'unknown' && (platform === 'apple-music' ? metadata.canQueue : document.querySelector('[data-testid="search-input"], input[role="searchbox"]'))) } };
   }
   async function report(force = false) {
-    const data = read(), encoded = JSON.stringify(data);
-    if (!force && encoded === last) return;
-    last = encoded;
+    const data = read(), encoded = JSON.stringify({ ...data, timing: undefined });
+    const expected = lastTiming ? lastTiming.positionMs + (data.state === 'playing' ? (Date.now() - lastTiming.sampledAt) * lastTiming.rate : 0) : null;
+    const current = data.timing ? data.timing.positionMs + (data.state === 'playing' ? Math.max(0, Date.now() - data.timing.sampledAt) * data.timing.rate : 0) : null;
+    const jumped = data.timing && lastTiming && (data.timing.rate !== lastTiming.rate || Math.abs(current - expected) > 2000);
+    if (!force && encoded === last && !jumped && Date.now() - lastSentAt < 5000) return;
+    last = encoded; lastSentAt = Date.now(); lastTiming = data.timing;
     try { await chrome.runtime.sendMessage({ type: 'SOURCE_REPORT', data: { ...data, sequence: ++sequence } }); } catch {}
   }
   const schedule = () => { clearTimeout(timer); timer = setTimeout(() => report(), 180); };
@@ -63,8 +70,8 @@
     } catch {}
   });
   new MutationObserver(records => { if (records.some(record => !record.target.closest?.('#sharflower-root'))) schedule(); }).observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'src', 'href', 'disabled', 'aria-disabled', 'aria-hidden', 'data-uri', 'data-spotify-uri', 'data-context-item-uri'] });
-  document.addEventListener('playing', schedule, true); document.addEventListener('pause', schedule, true);
-  setInterval(() => report(true), 15_000); report(true);
+  document.addEventListener('playing', schedule, true); document.addEventListener('pause', schedule, true); document.addEventListener('seeked', schedule, true); document.addEventListener('ratechange', schedule, true);
+  setInterval(() => report(true), 5000); report(true);
   const control = SharflowerSourceControls({ read, buttons, usable, position: () => Number.isFinite(metadata.position) ? metadata.position : document.querySelector('audio, video')?.currentTime || 0, report });
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.type === 'SOURCE_REFRESH') { report(true).catch(() => {}); respond({ ok: true }); return true; }

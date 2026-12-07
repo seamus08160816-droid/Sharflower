@@ -1,3 +1,4 @@
+import { playbackTiming } from '../extension/playback-timing.js';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, randomUUID, createHash, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
@@ -66,6 +67,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
     try { db.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0002_multiple_rooms.sql', import.meta.url), 'utf8')); db.exec('COMMIT'); }
     catch (error) { db.exec('ROLLBACK'); throw error; }
   }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('playback') WHERE name = 'timing'").get()) db.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/0003_playback_timing.sql', import.meta.url), 'utf8'));
   const one = (sql, ...params) => db.prepare(sql).get(...params);
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const run = (sql, ...params) => db.prepare(sql).run(...params);
@@ -109,7 +111,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
       lastActiveAt: user.share_activity || self ? user.last_active : null,
       sharePlayback: Boolean(user.share_playback), shareLastActive: Boolean(user.share_activity),
       playback: user.share_playback && playback ? { track: playback.item ? JSON.parse(playback.item) : null,
-        state: playback.received_at > clock() - 65_000 ? playback.state : 'unknown', receivedAt: playback.received_at } : null,
+        state: playback.received_at > clock() - 65_000 ? playback.state : 'unknown', receivedAt: playback.received_at, timing: playback.timing ? JSON.parse(playback.timing) : null } : null,
       recommendation: roomId ? recommendation(one('SELECT * FROM recommendations WHERE room_id = ? AND sender_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 1', roomId, user.id)) : null
     };
   }
@@ -154,7 +156,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
       }
       const url = new URL(req.url, 'http://localhost'), path = url.pathname;
       const reactionPost = req.method === 'POST' && path === '/v1/reactions';
-      if (req.method === 'GET' && path === '/health') return json(200, { ok: true, service: 'sharflower', version: packageInfo.version });
+      if (req.method === 'GET' && path === '/health') return json(200, { ok: true, service: 'sharflower', version: packageInfo.version, playbackTiming: true });
       if (req.method === 'GET' && assets.has(path)) {
         const [file, mime] = assets.get(path);
         res.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8`, 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'" });
@@ -218,7 +220,9 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
             if (last.sourceUrl === track.sourceUrl) item = JSON.stringify({ ...last, title: track.title });
           }
         }
-        run('INSERT INTO playback VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET item = excluded.item, state = excluded.state, received_at = excluded.received_at', userId, item, body.state, clock());
+        const timing = playbackTiming(body.timing);
+        const boundTiming = timing && body.track && item && validateMusic(body.track).sourceUrl === JSON.parse(item).sourceUrl ? JSON.stringify(timing) : null;
+        run('INSERT INTO playback (user_id, item, state, received_at, timing) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET item = excluded.item, state = excluded.state, received_at = excluded.received_at, timing = excluded.timing', userId, item, body.state, clock(), boundTiming);
         if (body.state === 'playing' || (['paused', 'stopped'].includes(body.state) && previous?.state !== body.state)) run('UPDATE users SET last_active = ? WHERE id = ?', clock(), userId);
         notify(userId); return json(200, { ok: true });
       }

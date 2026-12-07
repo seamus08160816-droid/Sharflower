@@ -1,3 +1,4 @@
+import { playbackTiming, outgoingTiming, localTiming } from './playback-timing.js';
 import { DEFAULT_SETTINGS, SONG_TITLE_LANGUAGES, musicItem, musicLink, platformOfUrl, MUSIC_PATTERNS } from './shared.js';
 import { createSongTitles } from './song-titles.js';
 import { AppPlayers } from './app-players.js';
@@ -7,6 +8,7 @@ import { syncPlaybackInPage, cancelPlaybackSyncInPage } from './sync-playback.js
 import { queueNextInPage } from './queue-next.js';
 import { queueAppleMusicInPage, queueSpotifyInPage } from './web-queue.js';
 
+let serverRoundTripMs = 0;
 let settings = { ...DEFAULT_SETTINGS };
 let token = null;
 let credentials = {};
@@ -65,7 +67,7 @@ async function applyFollowPlayback(job) {
   try {
     const result = await Promise.race([
       chrome.scripting.executeScript({ target: { tabId: job.source.tabId, ...(job.source.documentId ? { documentIds: [job.source.documentId] } : { frameIds: [0] }) }, world: 'MAIN',
-        func: syncPlaybackInPage, args: [{ platform: link.platform, id: link.id, state: job.state, token: job.operationId, title: job.track.title, artist: job.track.artist }] }),
+        func: syncPlaybackInPage, args: [{ platform: link.platform, id: link.id, state: job.state, timing: job.timing, token: job.operationId, title: job.track.title, artist: job.track.artist }] }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('플레이어 응답이 늦어 동기화를 중지했어요.')), 12_000); })
     ]);
     if (job.controller.signal.aborted) return;
@@ -128,10 +130,13 @@ function serverAddress(value) {
   return url.origin;
 }
 async function api(path, { method = 'GET', body } = {}) {
+  const requestStarted = performance.now();
   const response = await fetch(`${settings.serverUrl}${path}`, { method,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(10_000) });
   const result = await response.json();
+  const elapsed = Math.min(3000, performance.now() - requestStarted);
+  if (response.ok) serverRoundTripMs = serverRoundTripMs ? serverRoundTripMs * .7 + elapsed * .3 : elapsed;
   if (!response.ok) throw new Error(result.error || '서버에 연결할 수 없습니다.');
   return result;
 }
@@ -190,7 +195,9 @@ async function acceptSnapshot(value) {
     reactionFeed = { key, roomId: value.room?.id, cursor: value.room?.reactionCursor || 0 };
     seenReactions.clear();
   }
-  snapshot = value;
+  const receivedAt = Date.now();
+  const localMember = member => member && ({ ...member, playback: member.playback && { ...member.playback, timing: localTiming(member.playback, value.serverTime, receivedAt, serverRoundTripMs / 2) } });
+  snapshot = { ...value, self: localMember(value.self), members: (value.members || []).map(localMember) };
   listenAlong.update();
   settings.sharePlayback = value.self.sharePlayback;
   settings.shareLastActive = value.self.shareLastActive;
@@ -262,7 +269,7 @@ function schedulePublish() {
       if (!token || !settings.sharePlayback) return;
       const source = chooseSource();
       const track = source?.state === 'playing' ? source.track : lastOwnTrack;
-      await api('/v1/playback', { method: 'POST', body: { state: source?.state || 'stopped', track: songTitles.get(track, settings.songTitleLanguage), updateTitle: true } });
+      await api('/v1/playback', { method: 'POST', body: { state: source?.state || 'stopped', track: songTitles.get(track, settings.songTitleLanguage), timing: source?.track?.sourceUrl === track?.sourceUrl ? outgoingTiming(source, Date.now(), serverRoundTripMs / 2) : null, updateTitle: true } });
     }).catch(() => {});
   }, 150);
 }
@@ -365,7 +372,9 @@ async function handle(message, sender) {
     }
     if (data.state === 'playing' && !track) data.state = 'unknown';
     const startedAt = data.state === 'playing' && (previous?.state !== 'playing' || previous?.track?.sourceUrl !== track?.sourceUrl) ? Date.now() : previous?.startedAt || 0;
-    sources.set(sender.tab.id, { platform, state: data.state, track, sequence: data.sequence, documentId: sender.documentId,
+    let timing = null;
+    try { const value = playbackTiming(data.timing); if (value && Number.isFinite(data.timing.sampledAt) && Math.abs(Date.now() - data.timing.sampledAt) <= 65_000) timing = { ...value, sampledAt: data.timing.sampledAt }; } catch {}
+    sources.set(sender.tab.id, { timing, platform, state: data.state, track, sequence: data.sequence, documentId: sender.documentId,
       reportedAt: Date.now(), startedAt, capabilities: { sync: data.capabilities?.sync === true, queue: platform === 'youtube-music' || Boolean(data.capabilities?.queue), play: Boolean(data.capabilities?.play), previous: Boolean(data.capabilities?.previous), next: Boolean(data.capabilities?.next) } });
     const source = chooseSource();
     if (source?.state === 'playing' && source.track) {

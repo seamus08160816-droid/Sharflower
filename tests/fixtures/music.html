@@ -67,7 +67,12 @@
     };
     Object.assign(document.querySelector('#movie_player'), {
       getPlayerState: () => media.paused ? 2 : 1,
-      loadVideoById(id) {
+      getCurrentTime: () => media.currentTime, getDuration: () => media.duration,
+      seekTo(value) { fixture.clicks.push('seek'); media.currentTime = value; },
+      setPlaybackRate(value) { media.playbackRate = value; },
+      loadVideoById(input) {
+        const id = typeof input === 'object' ? input.videoId : input;
+        media.currentTime = typeof input === 'object' ? input.startSeconds : 0;
         const index = tracks.findIndex(track => track.id === id);
         if (index < 0) throw new Error('Unavailable fixture track');
         fixture.clicks.push(`load:${id}`); fixture.index = index; fixture.queuePosition = index;

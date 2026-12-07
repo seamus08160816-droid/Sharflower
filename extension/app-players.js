@@ -85,7 +85,7 @@ export class AppPlayers {
   }
   async follow(source, job) {
     if (source.provider !== 'spotify') throw new Error('Apple Music 앱의 곡 동기화는 지원되지 않아요.');
-    return this.spotify.follow(job.track, job.state, source.documentId, job.controller.signal);
+    return this.spotify.follow(job.track, job.state, source.documentId, job.controller.signal, job.timing);
   }
   async focus(source) {
     if (source.provider === 'apple-music') return this.apple.focus(source);

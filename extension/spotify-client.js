@@ -1,3 +1,4 @@
+import { positionAt } from './playback-timing.js';
 import { musicItem, musicLink } from './music-protocol.js';
 
 const SCOPES = 'user-read-playback-state user-modify-playback-state';
@@ -96,6 +97,7 @@ export class SpotifyClient {
     return response.status === 204 ? null : response.json();
   }
   async read() {
+    const startedAt = this.now();
     const value = await this.api('/me/player');
     this.playback = value;
     if (!value?.device || value.device.is_private_session) return null;
@@ -105,6 +107,7 @@ export class SpotifyClient {
       title: item.name, artist: (item.artists || []).map(a => a.name).join(', '), sourceUrl: `https://open.spotify.com/track/${item.id}`, coverUrl: item.album?.images?.[0]?.url });
     const allowed = Boolean(track && value.device.id && !value.device.is_restricted);
     return { kind: 'app', provider: 'spotify', platform: 'spotify', documentId: value.device.id || 'read-only',
+      timing: track && Number.isFinite(value.progress_ms) && item.duration_ms > 0 ? { positionMs: value.progress_ms, durationMs: item.duration_ms, rate: 1, sampledAt: (startedAt + this.now()) / 2 } : null,
       label: String(value.device.name || 'Spotify 재생 기기').slice(0, 120), state: track ? value.is_playing ? 'playing' : 'paused' : 'unknown', track,
       capabilities: { play: allowed, previous: allowed && !value.actions?.disallows?.skipping_prev, next: allowed && !value.actions?.disallows?.skipping_next, queue: allowed, sync: allowed } };
   }
@@ -127,15 +130,19 @@ export class SpotifyClient {
     const query = await this.device(expected, signal);
     await this.api(`/me/player/queue?${query}&uri=${encodeURIComponent(`spotify:track:${link.id}`)}`, { method: 'POST', signal });
   }
-  async follow(track, state, expected, signal) {
+  async follow(track, state, expected, signal, timing) {
     const link = musicLink(track.sourceUrl, 'track');
     if (link.platform !== 'spotify') throw new Error('Spotify 곡만 동기화할 수 있어요.');
     const query = await this.device(expected, signal);
     if (state !== 'playing' && this.playback.item?.id !== link.id) {
       await this.api(`/me/player/pause?${query}`, { method: 'PUT', signal }); return { waiting: true };
     }
+    const changed = this.playback.item?.id !== link.id;
+    const target = () => { const value = positionAt(timing, state, this.now()); return value == null ? null : Math.floor(Math.max(0, Math.min(timing.durationMs - 50, value))); };
+    const position = target();
     await this.api(`/me/player/${state === 'playing' ? 'play' : 'pause'}?${query}`, { method: 'PUT', signal,
-      ...(state === 'playing' && this.playback.item?.id !== link.id ? { body: { uris: [`spotify:track:${link.id}`] } } : {}) });
-    return { ok: true };
+      ...(state === 'playing' && (changed || position != null) ? { body: { ...(changed ? { uris: [`spotify:track:${link.id}`] } : {}), ...(position != null ? { position_ms: position } : {}) } } : {}) });
+    if (state === 'paused' && position != null) await this.api(`/me/player/seek?${query}&position_ms=${target()}`, { method: 'PUT', signal });
+    return { ok: true, positionSynced: position != null };
   }
 }

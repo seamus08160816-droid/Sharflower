@@ -22,6 +22,13 @@
       "when": 1796515200002,
       "tag": "0002_multiple_rooms",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796515200003,
+      "tag": "0003_playback_timing",
+      "breakpoints": true
     }
   ]
 }

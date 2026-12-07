@@ -12,7 +12,7 @@ class RoomsD1 {
   prepare(sql) { return { bind: (...params) => ({ first: async () => this.db.prepare(sql).get(...params) || null, all: async () => ({ results: this.db.prepare(sql).all(...params) }), run: async () => ({ meta: { changes: this.db.prepare(sql).run(...params).changes } }) }) }; }
   batch(statements) { const pending = this.chain.catch(() => {}).then(async () => { this.db.exec('BEGIN'); try { const results = []; for (const s of statements) results.push(await s.run()); this.db.exec('COMMIT'); return results; } catch (e) { this.db.exec('ROLLBACK'); throw e; } }); this.chain = pending; return pending; }
 }
-const migrate = db => { db.exec('PRAGMA foreign_keys=ON'); for (const file of ['0000_sharflower','0001_reactions','0002_multiple_rooms']) db.exec(readFileSync(new URL(`../hosting/sharflower-api/drizzle/${file}.sql`, import.meta.url),'utf8')); };
+const migrate = db => { db.exec('PRAGMA foreign_keys=ON'); for (const file of ['0000_sharflower','0001_reactions','0002_multiple_rooms','0003_playback_timing']) db.exec(readFileSync(new URL(`../hosting/sharflower-api/drizzle/${file}.sql`, import.meta.url),'utf8')); };
 for (const hosted of [false, true]) test(`${hosted ? 'cloud' : 'local'}: five memberships, room isolation, concurrent limits, transfer permissions, and selected-room removal`, async t => {
   let app, sqlite, env, base='https://rooms.test';
   if (hosted) { sqlite=new DatabaseSync(':memory:'); migrate(sqlite); env={DB:new RoomsD1(sqlite)}; t.after(()=>sqlite.close()); }

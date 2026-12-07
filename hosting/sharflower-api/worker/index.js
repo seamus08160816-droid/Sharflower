@@ -1,3 +1,4 @@
+import { playbackTiming } from './timing.js';
 import { activeRoomExpression, joinedRoomsSql, roomSummary, roomSelection, roomRoute } from './rooms.js';
 import { reactionRoute } from './reactions.js';
 import { musicItem, safeImage } from './music.js';
@@ -31,7 +32,8 @@ async function bodyOf(request) {
 const page = `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sharflower 공유 서버</title><style>*{box-sizing:border-box}body{margin:0;background:#fffcf0;color:#29281e;font:17px/1.7 system-ui,sans-serif}main{max-width:680px;margin:12vh auto;padding:32px}.mark{display:inline-grid;place-items:center;background:#ffe447;border-radius:24px;width:80px;height:80px;font-size:52px}h1{font-size:48px;letter-spacing:-2px;margin:20px 0 0}h2{font-size:22px;margin-top:44px}p{color:#6c6755}li{padding:6px 0}code{overflow-wrap:anywhere}small{display:block;margin-top:40px;color:#79725b}</style><main><span class="mark" aria-hidden="true">✳</span><h1>sharflower</h1><h2>설치 및 연결 방법</h2><ol><li>Chrome에 Sharflower 확장 프로그램을 설치해 주세요.</li><li>확장 프로그램에서 이름을 입력하고 연결하세요.</li><li>방을 만들고 친구에게 방 코드와 비밀번호를 공유하세요.</li><li>YouTube Music·Spotify·Apple Music 웹에서 음악을 재생하세요. 재생 정보 공유는 기본으로 켜져 있으며 설정에서 끌 수 있어요.</li></ol><p>공유 서버가 준비되어 있습니다. 개인 컴퓨터에서 별도로 서버를 실행할 필요가 없습니다.</p><small>방 코드가 없는 사람에게 프로필과 음악을 공개하지 않습니다.<br>접속 정보는 각 Chrome 프로필에 저장됩니다.</small></main></html>`;
 const rec = row => row ? { id: row.id, roomId: row.room_id, senderId: row.sender_id, item: JSON.parse(row.item), createdAt: row.created_at } : null;
 
-export async function handleRequest(request, env, { now = Date.now() } = {}) {
+export async function handleRequest(request, env, options = {}) {
+  const now = options.now ?? Date.now();
   const url = new URL(request.url), method = request.method, path = url.pathname;
   const headers = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   const json = (status, data) => new Response(JSON.stringify(data), { status, headers });
@@ -45,7 +47,7 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
     }
     if (method === 'OPTIONS') { headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type'); headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS'); return new Response(null, { status: 204, headers }); }
     if (method === 'GET' && path === '/') { headers.set('Content-Type', 'text/html; charset=utf-8'); headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); return new Response(page, { headers }); }
-    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.7.0', maxRooms: 5, reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
+    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.7.0', maxRooms: 5, playbackTiming: true, reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
     if (!path.startsWith('/v1/')) fail(404, '요청한 기능을 찾을 수 없습니다.');
     if (!env.DB) fail(503, '공유 서버를 준비하고 있습니다.');
     const db = env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
@@ -62,10 +64,10 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
     function member(user, self = false) {
       return { id: user.id, displayName: user.name, avatarUrl: user.avatar, online: user.last_seen > now - LEASE, joinedAt: user.joined_at || 0,
         lastActiveAt: user.share_activity || self ? user.last_active : null, sharePlayback: Boolean(user.share_playback), shareLastActive: Boolean(user.share_activity),
-        playback: user.share_playback && user.state ? { track: user.play_item ? JSON.parse(user.play_item) : null, state: user.received_at > now - LEASE && user.last_seen > now - LEASE ? user.state : 'unknown', receivedAt: user.received_at } : null,
+        playback: user.share_playback && user.state ? { track: user.play_item ? JSON.parse(user.play_item) : null, state: user.received_at > now - LEASE && user.last_seen > now - LEASE ? user.state : 'unknown', receivedAt: user.received_at, timing: user.play_timing ? JSON.parse(user.play_timing) : null } : null,
         recommendation: user.rec_id ? rec({ id: user.rec_id, room_id: user.room_id, sender_id: user.id, item: user.rec_item, created_at: user.rec_at }) : null };
     }
-    const memberSql = 'SELECT u.*, m.joined_at, m.room_id, p.item AS play_item, p.state, p.received_at, r.id AS rec_id, r.item AS rec_item, r.created_at AS rec_at FROM users u LEFT JOIN members m ON m.user_id = u.id AND m.room_id = ? LEFT JOIN playback p ON p.user_id = u.id LEFT JOIN recommendations r ON r.sender_id = u.id AND r.room_id = m.room_id AND r.active = 1';
+    const memberSql = 'SELECT u.*, m.joined_at, m.room_id, p.item AS play_item, p.state, p.received_at, p.timing AS play_timing, r.id AS rec_id, r.item AS rec_item, r.created_at AS rec_at FROM users u LEFT JOIN members m ON m.user_id = u.id AND m.room_id = ? LEFT JOIN playback p ON p.user_id = u.id LEFT JOIN recommendations r ON r.sender_id = u.id AND r.room_id = m.room_id AND r.active = 1';
     async function snapshot(userId, attempt = 0) {
       const { room, revision } = await roomSelection(one, userId);
       const rooms = (await all(joinedRoomsSql, userId)).map(roomSummary);
@@ -82,7 +84,7 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
       const received = await one('SELECT COALESCE(MAX(seq), 0) AS version FROM reactions WHERE recipient_id = ?', userId);
       const cursor = room ? (await one('SELECT COALESCE(MAX(seq), 0) AS cursor FROM reactions WHERE room_id = ?', room.id)).cursor : 0;
       return { rooms, roomRevision: revision, self: { ...member(user, true), receivedReactionVersion: received.version }, room: room ? { reactionCursor: cursor, id: room.id, code: room.code, name: room.name, ownerId: room.owner_id, hasPassword: Boolean(room.password_hash), createdAt: room.created_at } : null,
-        members: room ? rows.map(u => member(u)) : [], serverTime: now, transport: 'polling', pollIntervalMs: POLL_MS };
+        members: room ? rows.map(u => member(u)) : [], serverTime: options.now ?? Date.now(), transport: 'polling', pollIntervalMs: POLL_MS };
     }
     async function requestKey(userId, body, prefix) {
       if (typeof body.requestId !== 'string' || !/^[\w-]{8,80}$/.test(body.requestId)) fail(400, '요청 식별자가 필요합니다.');
@@ -137,7 +139,9 @@ export async function handleRequest(request, env, { now = Date.now() } = {}) {
           if (last.sourceUrl === track.sourceUrl) item = JSON.stringify({ ...last, title: track.title });
         }
       }
-      const updates = [stmt('INSERT INTO playback VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET item = excluded.item, state = excluded.state, received_at = excluded.received_at', userId, item, body.state, now)];
+      const timing = playbackTiming(body.timing);
+      const boundTiming = timing && body.track && item && musicItem(body.track).sourceUrl === JSON.parse(item).sourceUrl ? JSON.stringify(timing) : null;
+      const updates = [stmt('INSERT INTO playback (user_id, item, state, received_at, timing) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET item = excluded.item, state = excluded.state, received_at = excluded.received_at, timing = excluded.timing', userId, item, body.state, now, boundTiming)];
       if (body.state === 'playing' || (['paused', 'stopped'].includes(body.state) && previous?.state !== body.state)) updates.push(stmt('UPDATE users SET last_active = ? WHERE id = ?', now, userId));
       await db.batch(updates); return json(200, { ok: true });
     }
