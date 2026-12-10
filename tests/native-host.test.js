@@ -87,9 +87,9 @@ test('Chrome connects to the installed native host; app settings work in options
   popup = await attachPopup(cdp, target.targetId);
   await expect.poll(() => popup.evaluate('Boolean(document.querySelector("[data-tab=settings]"))')).toBe(true);
   await popup.evaluate('document.querySelector("[data-tab=settings]").click()');
-  await expect.poll(() => popup.evaluate('document.querySelector(".app-connection input")?.value')).toBe(clientId);
+  await expect.poll(() => popup.evaluate('document.querySelector(".app-connection[data-provider=spotify] input")?.value')).toBe(clientId);
   assert.equal(await popup.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'new app settings fit the toolbar popup');
-  await popup.evaluate('document.querySelector(".app-connection").scrollIntoView({block:"start"})');
+  await popup.evaluate('document.querySelector(".app-connection[data-provider=spotify]").scrollIntoView({block:"start"})');
   const screenshot = await popup.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile('artifacts/app-connections-popup.png', Buffer.from(screenshot.data, 'base64')); assert.deepEqual(errors, []);
 });

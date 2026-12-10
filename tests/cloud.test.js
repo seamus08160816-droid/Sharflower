@@ -138,3 +138,25 @@ test('cloud state retries if membership changes between selecting the room and r
   assert.equal((await call('/v1/state', owner.token)).room.id, room.room.id);
   assert.ok(sqlite.prepare('SELECT 1 FROM sessions WHERE user_id = ?').get(guestId), 'Leaving does not revoke the user session');
 });
+
+
+test('dedicated atelier snapshots retain actual cover, album and edited paused metadata for another room member',async t=>{
+ const sqlite=new DatabaseSync(':memory:');sqlite.exec('PRAGMA foreign_keys = ON');
+ for(const migration of ['0000_sharflower.sql','0001_reactions.sql','0002_multiple_rooms.sql','0003_playback_timing.sql'])sqlite.exec(readFileSync(new URL('../hosting/sharflower-api/drizzle/'+migration,import.meta.url),'utf8'));
+ t.after(()=>sqlite.close());const env={DB:new D1(sqlite)};
+ async function call(path,method='GET',body,token,status=200){const response=await handleRequest(new Request('https://sharflower.test'+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})}),env);const result=await response.json();assert.equal(response.status,status,JSON.stringify(result));return result;}
+ assert.equal((await call('/health')).atelierNativeProtocol,1);
+ const a=await call('/v1/session','POST',{displayName:'Atelier fixture'},undefined,201),b=await call('/v1/session','POST',{displayName:'Receiver fixture'},undefined,201);
+ const room=await call('/v1/rooms','POST',{name:'Fixture room',requestId:crypto.randomUUID()},a.token,201);await call('/v1/rooms/join','POST',{code:room.room.code},b.token);
+ const raw=JSON.parse(readFileSync(new URL('./fixtures/atelier/playing.json',import.meta.url),'utf8')).data;
+ await call('/v1/playback','POST',{state:'paused',track:raw.track,updateMetadata:true,timing:{positionMs:4000,durationMs:raw.durationMs,rate:1}},a.token);
+ let state=await call('/v1/state','GET',undefined,b.token),shared=state.members.find(x=>x.id===a.state.self.id).playback;
+ assert.deepEqual(shared.track,raw.track);assert.equal(shared.state,'paused');assert.equal(shared.timing.positionMs,4000);
+ const edited={...raw.track,title:'내 편집 제목',artist:'편집 아티스트',album:'편집 앨범',albumArtist:'편집 앨범 아티스트'};
+ await call('/v1/playback','POST',{state:'paused',track:edited,updateMetadata:true},a.token);state=await call('/v1/state','GET',undefined,b.token);assert.deepEqual(state.members.find(x=>x.id===a.state.self.id).playback.track,edited);
+ await call('/v1/playback','POST',{state:'paused',track:{...raw.track,artworkHash:'0'.repeat(64)},updateMetadata:true},a.token,400);
+ await call('/v1/recommendations','POST',{item:raw.track,requestId:crypto.randomUUID()},a.token,400);
+ await call('/v1/playback','POST',{state:'stopped',track:null},a.token);state=await call('/v1/state','GET',undefined,b.token);assert.equal(state.members.find(x=>x.id===a.state.self.id).playback.track,null);
+ await call('/v1/playback','POST',{state:'paused',track:raw.track,updateMetadata:true},a.token);
+ await call('/v1/me','PATCH',{sharePlayback:false},a.token);state=await call('/v1/state','GET',undefined,b.token);assert.equal(state.members.find(x=>x.id===a.state.self.id).playback,null);
+});

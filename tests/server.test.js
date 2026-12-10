@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
@@ -125,4 +126,22 @@ test('tokens and untrusted URLs/origins cannot bypass sharing boundaries', async
   assert.equal(rejected.status, 400);
   assert.equal(f.app.db.prepare('SELECT count(*) AS n FROM recommendations').get().n, 0);
   assert.equal((await f.api('/v1/rooms', owner.token, 'POST', { name: 'Other', requestId: 'room-second' })).status, 201);
+});
+
+test('atelier shares paused edits and authentic cover bytes, clears stop/offline and refuses recommendation links', async t => {
+  let now = Date.now(); const f = await fixture(t, { clock: () => now });
+  const a = await f.user('Atelier sender'), b = await f.user('Atelier receiver');
+  const socket = await f.socket(a); t.after(() => socket.terminate());
+  const room = (await f.api('/v1/rooms', a.token, 'POST', { name: 'Atelier room', requestId: crypto.randomUUID() })).data;
+  await f.api('/v1/rooms/join', b.token, 'POST', { code: room.room.code });
+  const track = JSON.parse(readFileSync(new URL('./fixtures/atelier/playing.json', import.meta.url))).data.track;
+  const post = value => f.api('/v1/playback', a.token, 'POST', { updateMetadata: true, ...value });
+  const shared = async () => (await f.api('/v1/state', b.token)).data.members.find(member => member.id === a.state.self.id).playback;
+  assert.equal((await post({ state: 'paused', track })).status, 200); assert.deepEqual((await shared()).track, track);
+  const edited = { ...track, title: '  Edited title  ', artist: '', album: 'Edited album', albumArtist: '', coverUrl: '', artworkHash: '' };
+  await post({ state: 'paused', track: edited }); assert.deepEqual((await shared()).track, edited);
+  assert.equal((await post({ state: 'playing', track: { ...track, artworkHash: '0'.repeat(64) } })).status, 400);
+  assert.equal((await f.api('/v1/recommendations', a.token, 'POST', { item: track, requestId: crypto.randomUUID() })).status, 400);
+  await post({ state: 'stopped', track: null }); assert.equal((await shared()).track, null);
+  await post({ state: 'paused', track }); now += 66_000; assert.equal((await shared()).track, null, 'offline local artwork never becomes a last-played public track');
 });

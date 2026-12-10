@@ -1,7 +1,7 @@
 import { playbackTiming } from './timing.js';
 import { activeRoomExpression, joinedRoomsSql, roomSummary, roomSelection, roomRoute } from './rooms.js';
 import { reactionRoute } from './reactions.js';
-import { musicItem, safeImage } from './music.js';
+import { musicItem, safeImage, verifyMusicArtwork } from './music.js';
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 
 const POLL_MS = 3000, LEASE = 65_000, SESSION = 30 * 86400_000;
@@ -47,7 +47,7 @@ export async function handleRequest(request, env, options = {}) {
     }
     if (method === 'OPTIONS') { headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type'); headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS'); return new Response(null, { status: 204, headers }); }
     if (method === 'GET' && path === '/') { headers.set('Content-Type', 'text/html; charset=utf-8'); headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); return new Response(page, { headers }); }
-    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.8.0', maxRooms: 5, playbackTiming: true, reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music'], transport: 'polling', pollIntervalMs: POLL_MS });
+    if (method === 'GET' && path === '/health') return json(env.DB ? 200 : 503, { ok: Boolean(env.DB), service: 'sharflower', version: '0.8.0', maxRooms: 5, playbackTiming: true, reactions: true, platforms: ['youtube-music', 'spotify', 'apple-music', 'atelier'], atelierNativeProtocol: 1, transport: 'polling', pollIntervalMs: POLL_MS });
     if (!path.startsWith('/v1/')) fail(404, '요청한 기능을 찾을 수 없습니다.');
     if (!env.DB) fail(503, '공유 서버를 준비하고 있습니다.');
     const db = env.DB.withSession ? env.DB.withSession('first-primary') : env.DB;
@@ -62,9 +62,11 @@ export async function handleRequest(request, env, options = {}) {
     }
     const currentRoom = async id => (await roomSelection(one, id)).room;
     function member(user, self = false) {
+      const storedTrack = user.play_item ? JSON.parse(user.play_item) : null;
+      const localVisible = storedTrack?.platform !== 'atelier' || user.received_at > now - LEASE && user.last_seen > now - LEASE;
       return { id: user.id, displayName: user.name, avatarUrl: user.avatar, online: user.last_seen > now - LEASE, joinedAt: user.joined_at || 0,
         lastActiveAt: user.share_activity || self ? user.last_active : null, sharePlayback: Boolean(user.share_playback), shareLastActive: Boolean(user.share_activity),
-        playback: user.share_playback && user.state ? { track: user.play_item ? JSON.parse(user.play_item) : null, state: user.received_at > now - LEASE && user.last_seen > now - LEASE ? user.state : 'unknown', receivedAt: user.received_at, timing: user.play_timing ? JSON.parse(user.play_timing) : null } : null,
+        playback: user.share_playback && user.state ? { track: localVisible ? storedTrack : null, state: user.received_at > now - LEASE && user.last_seen > now - LEASE ? user.state : 'unknown', receivedAt: user.received_at, timing: localVisible && user.play_timing ? JSON.parse(user.play_timing) : null } : null,
         recommendation: user.rec_id ? rec({ id: user.rec_id, room_id: user.room_id, sender_id: user.id, item: user.rec_item, created_at: user.rec_at }) : null };
     }
     const memberSql = 'SELECT u.*, m.joined_at, m.room_id, p.item AS play_item, p.state, p.received_at, p.timing AS play_timing, r.id AS rec_id, r.item AS rec_item, r.created_at AS rec_at FROM users u LEFT JOIN members m ON m.user_id = u.id AND m.room_id = ? LEFT JOIN playback p ON p.user_id = u.id LEFT JOIN recommendations r ON r.sender_id = u.id AND r.room_id = m.room_id AND r.active = 1';
@@ -131,14 +133,15 @@ export async function handleRequest(request, env, options = {}) {
       if (!['playing', 'paused', 'stopped', 'unknown'].includes(body.state)) fail(400, '재생 상태를 확인해 주세요.');
       const previous = await one('SELECT item, state FROM playback WHERE user_id = ?', userId);
       let item = previous?.item || null;
-      if (body.track && (body.state === 'playing' || body.updateTitle === true)) {
-        const track = musicItem(body.track);
-        if (body.state === 'playing') item = JSON.stringify(track);
+      if (body.track && (body.state === 'playing' || body.updateTitle === true || body.updateMetadata === true)) {
+        const track = await verifyMusicArtwork(musicItem(body.track));
+        if (body.state === 'playing' || body.state === 'paused' && body.updateMetadata === true && track.platform === 'atelier') item = JSON.stringify(track);
         else if (item && body.updateTitle === true) {
           const last = JSON.parse(item);
           if (last.sourceUrl === track.sourceUrl) item = JSON.stringify({ ...last, title: track.title });
         }
       }
+      if (item && JSON.parse(item).platform === 'atelier' && (!['playing','paused'].includes(body.state) || !body.track || musicItem(body.track).platform !== 'atelier')) item = null;
       const timing = playbackTiming(body.timing);
       const boundTiming = timing && body.track && item && musicItem(body.track).sourceUrl === JSON.parse(item).sourceUrl ? JSON.stringify(timing) : null;
       const updates = [stmt('INSERT INTO playback (user_id, item, state, received_at, timing) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET item = excluded.item, state = excluded.state, received_at = excluded.received_at, timing = excluded.timing', userId, item, body.state, now, boundTiming)];
@@ -151,7 +154,9 @@ export async function handleRequest(request, env, options = {}) {
       if ('recipientIds' in body || 'recipientId' in body) fail(400, '추천은 방 전체에 공유됩니다.');
       const room = await currentRoom(userId); if (!room) fail(409, '먼저 방을 만들거나 참여해 주세요.');
       if (body.roomId !== undefined && body.roomId !== room.id) fail(409, '선택한 방이 변경되었습니다.');
-      const item = musicItem(body.item), id = randomUUID();
+      const item = musicItem(body.item);
+      if (item.platform === 'atelier') fail(400, 'atelier 로컬 곡은 추천 링크로 사용할 수 없어요.');
+      const id = randomUUID();
       try { await db.batch([stmt(`UPDATE recommendations SET active = 0 WHERE room_id = ? AND sender_id = ? AND room_id = ${activeRoomExpression('recommendations.sender_id')}`, room.id, userId), stmt(`INSERT INTO recommendations SELECT ?, room_id, user_id, ?, 1, ? FROM members WHERE room_id = ? AND user_id = ? AND room_id = ${activeRoomExpression('members.user_id')}`, id, JSON.stringify(item), now, room.id, userId), stmt('INSERT INTO requests SELECT ?, ?, id, ? FROM recommendations WHERE id = ?', userId, key, now, id), stmt('UPDATE users SET last_active = ? WHERE id = ?', now, userId)]); }
       catch (error) { const existing = (await requestKey(userId, body, 'recommendation')).previous; if (existing) return json(200, { id: existing }); throw error; }
       if (!await one('SELECT id FROM recommendations WHERE id = ?', id)) fail(409, '방에서 나갔거나 방이 종료되었습니다.');

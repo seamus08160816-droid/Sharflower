@@ -63,3 +63,4 @@ body[data-popup] .shell{padding:20px 20px 8px}body[data-popup] .nav{margin:16px 
 body[data-popup]{min-height:320px}.received-reactions .empty{padding:12px 0;text-align:left}.profile-name-field{position:relative}.profile-name-field:after{content:"✎";position:absolute;right:8px;top:10px;font-size:14px;color:var(--muted);opacity:.5;pointer-events:none}.profile-name-field input:not([type=file]){padding-right:28px}
 
 .app-connection{margin-top:24px;padding-top:20px;border-top:1px solid var(--line)}.app-connection .actions{margin:14px 0}.app-connection input[readonly]{font-size:11px;letter-spacing:0}.app-connection a{display:inline-block;font-size:12px;margin:6px 0}.app-connection h3{margin-bottom:8px}
+.app-connection[data-provider="atelier"] .actions>button{flex:0 0 auto;white-space:nowrap}

@@ -5,7 +5,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 export const SONG_TITLE_LANGUAGES = Object.freeze({ auto: '현재 표시 그대로', ko: '한국어', en: '영어', ja: '일본어' });
 
-export { musicItem, safeImage, musicLink, platformOfUrl, PLATFORM_NAMES, MUSIC_PATTERNS } from './music-protocol.js';
+export { musicItem, safeImage, verifyMusicArtwork, musicLink, platformOfUrl, PLATFORM_NAMES, MUSIC_PATTERNS } from './music-protocol.js';
 
 export function relativeTime(value, now = Date.now()) {
   if (!value) return '활동 기록 없음';

@@ -1,0 +1,17 @@
+{
+  "id": "request-1",
+  "ok": true,
+  "data": {
+    "protocol": 1,
+    "provider": "atelier",
+    "appVersion": "0.9.14",
+    "session": "3673cf239bf043b7a335db4a02b148dc",
+    "revision": 1,
+    "sampledAt": 1796865323381,
+    "state": "stopped",
+    "positionMs": 0,
+    "durationMs": 0,
+    "rate": 1,
+    "track": null
+  }
+}

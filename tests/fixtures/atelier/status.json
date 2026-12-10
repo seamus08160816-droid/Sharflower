@@ -1,0 +1,25 @@
+{
+  "id": "request-1",
+  "ok": true,
+  "data": {
+    "protocol": 1,
+    "provider": "atelier",
+    "appVersion": "0.9.14",
+    "running": true,
+    "session": "3673cf239bf043b7a335db4a02b148dc",
+    "pollIntervalMs": 1000,
+    "capabilities": {
+      "read": true,
+      "artwork": true,
+      "controls": [
+        "play",
+        "pause",
+        "previous",
+        "next"
+      ],
+      "focus": true,
+      "queue": false,
+      "sync": false
+    }
+  }
+}

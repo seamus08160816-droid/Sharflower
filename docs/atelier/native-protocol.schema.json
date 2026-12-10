@@ -1,0 +1,436 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "atelier native protocol 1 response",
+  "description": "Semantic rules also require matching id/sourceUrl, decoded JPEG <=65536 bytes and 256px, JPEG hash equality, position<=duration, current session and fresh sampledAt. Request id must contain 1-100 UTF-16 units; error id may be empty for malformed input. JSON Schema maxLength counts code points; app tag limits count UTF-16 units.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "provider",
+            "appVersion",
+            "running",
+            "session",
+            "pollIntervalMs",
+            "capabilities"
+          ],
+          "properties": {
+            "protocol": {
+              "const": 1
+            },
+            "provider": {
+              "const": "atelier"
+            },
+            "appVersion": {
+              "type": "string"
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{32}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pollIntervalMs": {
+              "const": 1000
+            },
+            "capabilities": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "read",
+                "artwork",
+                "controls",
+                "focus",
+                "queue",
+                "sync"
+              ],
+              "properties": {
+                "read": {
+                  "const": true
+                },
+                "artwork": {
+                  "const": true
+                },
+                "controls": {
+                  "const": [
+                    "play",
+                    "pause",
+                    "previous",
+                    "next"
+                  ]
+                },
+                "focus": {
+                  "const": true
+                },
+                "queue": {
+                  "const": false
+                },
+                "sync": {
+                  "const": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "provider",
+            "appVersion",
+            "session",
+            "revision",
+            "sampledAt",
+            "state",
+            "positionMs",
+            "durationMs",
+            "rate",
+            "track"
+          ],
+          "properties": {
+            "protocol": {
+              "const": 1
+            },
+            "provider": {
+              "const": "atelier"
+            },
+            "appVersion": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "sampledAt": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "state": {
+              "enum": [
+                "playing",
+                "paused",
+                "stopped"
+              ]
+            },
+            "positionMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rate": {
+              "const": 1
+            },
+            "track": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "type",
+                    "platform",
+                    "title",
+                    "artist",
+                    "album",
+                    "albumArtist",
+                    "sourceUrl",
+                    "coverUrl",
+                    "artworkHash"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "type": {
+                      "const": "track"
+                    },
+                    "platform": {
+                      "const": "atelier"
+                    },
+                    "title": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "artist": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "album": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "albumArtist": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "sourceUrl": {
+                      "type": "string",
+                      "pattern": "^atelier://track/[a-f0-9]{64}$"
+                    },
+                    "coverUrl": {
+                      "type": "string",
+                      "maxLength": 87407,
+                      "pattern": "^(|data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2})$"
+                    },
+                    "artworkHash": {
+                      "type": "string",
+                      "pattern": "^([a-f0-9]{64}|)$"
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "state": {
+                    "const": "stopped"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "track": {
+                    "type": "null"
+                  },
+                  "positionMs": {
+                    "const": 0
+                  },
+                  "durationMs": {
+                    "const": 0
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "track": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "type",
+                      "platform",
+                      "title",
+                      "artist",
+                      "album",
+                      "albumArtist",
+                      "sourceUrl",
+                      "coverUrl",
+                      "artworkHash"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "type": {
+                        "const": "track"
+                      },
+                      "platform": {
+                        "const": "atelier"
+                      },
+                      "title": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "artist": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "album": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "albumArtist": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "sourceUrl": {
+                        "type": "string",
+                        "pattern": "^atelier://track/[a-f0-9]{64}$"
+                      },
+                      "coverUrl": {
+                        "type": "string",
+                        "maxLength": 87407,
+                        "pattern": "^(|data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2})$"
+                      },
+                      "artworkHash": {
+                        "type": "string",
+                        "pattern": "^([a-f0-9]{64}|)$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "session",
+            "positionMs"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "playing",
+                "paused",
+                "stopped"
+              ]
+            },
+            "session": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "positionMs": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "focused"
+          ],
+          "properties": {
+            "focused": {
+              "const": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "ok",
+        "error"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

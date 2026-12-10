@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, writeFile, cp, mkdtemp, mkdir, rm, chmod } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { chromium, expect } from '@playwright/test';
+import { createApp } from '../server/app.js';
+import { findChrome } from '../scripts/chrome.js';
+import { attachPopup } from './helpers/popup.js';
+
+test('real Chrome native port shares atelier metadata/artwork with another profile, clears state and reconnects', { timeout: 90_000 }, async t => {
+  if (process.platform === 'win32') { t.skip('Fixture registration uses the macOS/Linux per-profile native host path. Run native-smoke.mjs on Windows.'); return; }
+  const executablePath = await findChrome(); if (!executablePath) { t.skip('Chrome required'); return; }
+  const temporary = await mkdtemp(join(tmpdir(), 'sharflower-atelier-'));
+  const app = createApp(); await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const base = process.env.SHARFLOWER_ATELIER_SERVER_URL || `http://127.0.0.1:${app.server.address().port}`, contexts = [], accounts = [];
+  t.after(async () => { for (const account of accounts.toReversed()) await account.rpc({ type: 'API', path: '/v1/me', method: 'DELETE' }).catch(() => {}); for (const context of contexts) await context.close(); await app.close(); await rm(temporary, { recursive: true, force: true }); });
+  const extension = join(temporary, 'extension'), host = join(temporary, 'host'), statePath = join(host, 'state.json');
+  await cp(resolve('extension'), extension, { recursive: true }); await cp(resolve('tests/fixtures/atelier'), host, { recursive: true });
+  const manifest = JSON.parse(await readFile(join(extension, 'manifest.json')));
+  // Grant the optional permission at install in this disposable test, never in the shipping manifest.
+  manifest.permissions.push('nativeMessaging'); manifest.optional_permissions = manifest.optional_permissions.filter(value => value !== 'nativeMessaging');
+  await writeFile(join(extension, 'manifest.json'), JSON.stringify(manifest));
+  const playing = JSON.parse(await readFile(join(host, 'playing.json'))).data;
+  let native = { ...structuredClone(playing), state: 'paused', revision: 10, positionMs: 1000 };
+  const save = async patch => { native = { ...native, ...patch }; const file = statePath + '.tmp'; await writeFile(file, JSON.stringify(native)); const { rename } = await import('node:fs/promises'); await rename(file, statePath); };
+  await save({});
+  const launcher = join(host, 'native-host');
+  const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
+  await writeFile(launcher, '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(join(host, 'native-host.mjs')) + '\n'); await chmod(launcher, 0o755);
+  const errors = [];
+  async function browser(name) {
+    const profile = join(temporary, name);
+    const context = await chromium.launchPersistentContext(profile, { executablePath, headless: true, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'] }); contexts.push(context);
+    context.setDefaultTimeout(10_000);
+    await context.route('https://music.youtube.com/**', route => route.fulfill({ contentType: 'text/html', body: '<meta charset=utf-8><title>atelier room test</title><h1>음악을 함께 보는 테스트</h1>' }));
+    const cdp = await context.browser().newBrowserCDPSession(), { id } = await cdp.send('Extensions.loadUnpacked', { path: extension });
+    const settings = await context.newPage(); settings.on('pageerror', error => errors.push(error.message)); await settings.goto(`chrome-extension://${id}/settings.html#settings`);
+    const raw = message => settings.evaluate(message => chrome.runtime.sendMessage(message), message);
+    const rpc = async message => { const response = await raw(message); assert.equal(response.ok, true, response.error); return response.data; };
+    const account = { context, cdp, id, profile, settings, raw, rpc }; accounts.push(account); return account;
+  }
+  const own = await browser('sender');
+  await mkdir(join(own.profile, 'NativeMessagingHosts'), { recursive: true });
+  await writeFile(join(own.profile, 'NativeMessagingHosts/com.atelier.sharflower.json'), JSON.stringify({ name: 'com.atelier.sharflower', description: 'Test-only atelier protocol fixture', path: launcher, type: 'stdio', allowed_origins: [`chrome-extension://${own.id}/`] }));
+  await own.rpc({ type: 'CONNECT', serverUrl: base, displayName: 'atelier 보내는 사람' });
+  const room = await own.rpc({ type: 'API', path: '/v1/rooms', method: 'POST', body: { name: 'atelier 검증 방', requestId: crypto.randomUUID() } });
+  const peer = await browser('receiver'); await peer.rpc({ type: 'CONNECT', serverUrl: base, displayName: 'atelier 받는 사람' }); await peer.rpc({ type: 'API', path: '/v1/rooms/join', method: 'POST', body: { code: room.room.code } });
+  await own.settings.getByLabel('내 음악을 가져올 곳').selectOption('atelier-app');
+  await own.settings.getByRole('button', { name: 'atelier 연결', exact: true }).click();
+  const shared = async () => (await peer.rpc({ type: 'GET_APP' })).members.find(member => member.id === room.self.id)?.playback;
+  await expect.poll(async () => (await shared())?.track).toEqual(playing.track);
+  assert.equal((await shared()).state, 'paused', 'first paused snapshot is shared in full');
+  const observer = await peer.context.newPage(); observer.on('pageerror', error => errors.push(error.message)); await observer.goto('https://music.youtube.com/?atelier-observer');
+  const row = observer.locator(`#sharflower-root [data-user-id="${room.self.id}"]`), image = row.locator('.main-cover img');
+  await expect(row.locator('.bubble')).toHaveText(playing.track.title); await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate(node => node.complete && node.naturalWidth > 0 && node.naturalWidth <= 256 && node.naturalHeight <= 256)).toBe(true);
+  assert.equal(await row.locator('a[href^="atelier:"]').count(), 0, 'local identity is never an externally navigable URL');
+  await row.locator('.bubble').focus(); await observer.keyboard.press('Enter');
+  const menu = observer.locator('#sharflower-root .song-menu'); await expect(menu.locator('.song-album')).toHaveText(playing.track.album);
+  await expect(menu.locator('.song-album-artist')).toContainText(playing.track.albumArtist);
+  await expect(menu.getByRole('button', { name: '로컬 곡 · 웹에서 열 수 없음' })).toBeDisabled();
+  await expect(menu.getByRole('button', { name: '내 다음 곡으로 추가' })).toBeDisabled();
+  await mkdir('artifacts', { recursive: true }); await observer.screenshot({ path: 'artifacts/atelier-receiver.png' });
+  await own.settings.screenshot({ path: 'artifacts/atelier-settings.png', fullPage: true });
+  await own.rpc({ type: 'CONTROL', action: 'pause' }); await own.rpc({ type: 'FOCUS_MUSIC_SOURCE' });
+  assert.match(await readFile(join(host, 'calls.jsonl'), 'utf8'), /"command":"focus"/);
+  assert.equal((await own.raw({ type: 'RECOMMEND_CURRENT', roomId: room.room.id, sourceUrl: playing.track.sourceUrl })).ok, false);
+  await own.settings.locator('[data-tab=recommend]').click(); await expect(own.settings.getByRole('button', { name: '지금 곡 추천', exact: true })).toBeDisabled();
+  const edited = { ...playing.track, title: '직접 편집한 제목', artist: '', album: '직접 편집한 앨범', albumArtist: '직접 편집한 앨범 아티스트', coverUrl: '', artworkHash: '' };
+  await save({ revision: native.revision + 10, track: edited }); await expect.poll(async () => (await shared())?.track).toEqual(edited); await expect(image).toBeHidden();
+  await own.rpc({ type: 'UPDATE_SETTINGS', patch: { sharePlayback: false } }); await expect.poll(shared).toBe(null);
+  await own.rpc({ type: 'UPDATE_SETTINGS', patch: { sharePlayback: true } }); await expect.poll(async () => (await shared())?.track?.title).toBe(edited.title);
+  await save({ state: 'stopped', revision: native.revision + 1, track: null, positionMs: 0, durationMs: 0 }); await expect.poll(async () => (await shared())?.track).toBe(null);
+  assert.equal((await own.rpc({ type: 'GET_APP' })).self.playback.track, null, 'stopped local metadata does not linger on the sender');
+  await save({ ...playing, session: 'b'.repeat(32), revision: 1 }); await expect.poll(async () => (await shared())?.track).toEqual(playing.track);
+  const worker = await own.context.newCDPSession(own.settings); await worker.send('ServiceWorker.enable'); await worker.send('ServiceWorker.stopAllWorkers');
+  await expect.poll(async () => (await own.rpc({ type: 'GET_APP' })).source?.platform).toBe('atelier');
+  assert.equal((await own.rpc({ type: 'GET_APP' })).room.id, room.room.id, 'worker restart keeps room and native opt-in');
+  await save({ running: false }); await expect.poll(async () => (await shared())?.track).toBe(null);
+  await save({ running: true, session: 'c'.repeat(32), revision: 1 }); await expect.poll(async () => (await shared())?.track).toEqual(playing.track);
+  await own.settings.evaluate(() => chrome.action.openPopup());
+  const target = (await own.cdp.send('Target.getTargets')).targetInfos.find(target => target.url === `chrome-extension://${own.id}/popup.html`);
+  const popup = await attachPopup(own.cdp, target.targetId); t.after(() => popup.detach().catch(() => {}));
+  await expect.poll(() => popup.evaluate('Boolean(document.querySelector("[data-tab=settings]"))')).toBe(true);
+  await popup.evaluate('document.querySelector("[data-tab=settings]").click()');
+  await expect.poll(() => popup.evaluate('document.querySelector("[data-provider=atelier] input")?.value')).toBe(own.id);
+  assert.equal(await popup.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+  await popup.evaluate('document.querySelector("[data-provider=atelier]").scrollIntoView({block:"start"})');
+  const screenshot = await popup.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }); await writeFile('artifacts/atelier-popup.png', Buffer.from(screenshot.data, 'base64'));
+  await popup.evaluate('Array.from(document.querySelectorAll("[data-provider=atelier] button")).find(button=>button.textContent === "atelier 연결 해제").click()');
+  await expect.poll(async () => (await shared())?.track).toBe(null);
+
+  assert.equal((await own.rpc({ type: 'GET_APP' })).appConnections.atelier.enabled, false); assert.deepEqual(errors, []);
+});

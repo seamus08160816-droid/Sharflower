@@ -1,0 +1,11 @@
+Sharflower에 ‘atelier (Windows)’ 전용 앱 연동을 추가해 줄 수 있을까?
+
+내가 쓰는 atelier는 로컬 음악 플레이어인데 곡 태그와 앨범 커버를 직접 편집해서, Apple Music 카탈로그에서 찾는 방식으로는 다른 곡이 되거나 공유가 안 돼. 그래서 atelier에서 Apple Music처럼 연결하던 방식은 전부 제거했고, 0.9.14부터 실제 재생 중인 곡명·아티스트·앨범명·앨범 아티스트·앨범 커버·재생 상태와 시간을 직접 제공하는 전용 연결을 완성했어.
+
+Sharflower 설정의 앱 연동에 Mac Apple Music과 별도로 ‘atelier (Windows)’ 항목을 추가해 줬으면 해. Chrome Native Messaging의 com.atelier.sharflower 호스트를 쓰면 되고, 별도 연결 앱 설치나 Apple 카탈로그 조회는 필요 없어. 처음 한 번 확장 ID를 등록하고 권한을 주면, 이후 Chrome과 atelier가 켜질 때 자동으로 다시 연결하는 방식이야. 기존 Mac Apple Music 기능은 그대로 유지하면 돼.
+
+첨부 ZIP에 연결 규격, 실제 앱이 만든 가상 곡 JSON 예제와 커버, 읽기 전용 연결 점검 스크립트, Sharflower 0.8.0 기준 적용 가능한 패치, 전체 수정 소스와 검토용 확장 ZIP을 넣었어. 서버와 확장 양쪽에서 platform: atelier 및 제한된 JPEG 커버를 처리해야 하고, 서버부터 배포한 뒤 확장을 배포하면 돼. 읽는 사람도 새 확장으로 업데이트해야 해. 상세 순서와 테스트 명령은 docs/atelier/README.md에 있어.
+
+내 앱은 업데이트 완료지만, 네 저장소나 운영 서버에는 아직 아무것도 적용하지 않았어. 이 패치를 검토해서 정식 버전으로 반영해 줘. 예전 Apple Music 호환 방식의 0.9.13 수정안 대신 이번 ‘atelier 전용연동’ 자료를 사용하면 돼.
+
+atelier 설치: https://atelier-local-player.halehen14.chatgpt.site

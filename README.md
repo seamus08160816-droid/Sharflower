@@ -4,7 +4,7 @@ YouTube Music·Spotify·Apple Music 웹 플레이어와 Spotify 앱·Mac Apple M
 
 테마는 제공된 캡처의 밝은 노란색을 기준으로 한 **#FFE447**입니다. 버튼·선택 메뉴·토글·아이콘에 적용하고, 밝은 노란색 위에는 짙은 글자를 사용합니다.
 
-현재 릴리스 버전은 **0.8.0**입니다. 재생 위치 동기화·Spotify 계정·Mac Apple Music 앱 연동을 포함한 [최종 릴리스 및 설치 ZIP](https://github.com/seamus08160816-droid/Sharflower/releases/tag/v0.8.0)에서 받을 수 있습니다.
+현재 릴리스 버전은 **0.8.0**입니다. atelier Windows 전용 연결·재생 위치 동기화·Spotify 계정·Mac Apple Music 앱 연동을 포함한 [최종 릴리스 및 설치 ZIP](https://github.com/seamus08160816-droid/Sharflower/releases/tag/v0.8.0)에서 받을 수 있습니다. 이미 0.8.0을 사용 중이어도 atelier 연동을 사용하려면 수정본을 다시 받아 주세요.
 
 > **모든 Chrome 창에서 보려면 웹사이트 표시 권한을 승인하세요.**
 >
@@ -17,6 +17,19 @@ YouTube Music·Spotify·Apple Music 웹 플레이어와 Spotify 앱·Mac Apple M
 **설정 → 다른 앱 위에 표시 → 항상 위 창 설정**을 누른 뒤, 연결 화면에서 **항상 위 창 열기**를 누릅니다. Chrome의 항상 위 창에 내 곡·친구들의 음악·재생 제어를 표시하며 다른 탭이나 앱을 사용해도 계속 갱신합니다. 웹페이지 오버레이 표시를 꺼도 이 창은 사용할 수 있습니다.
 
 창의 위쪽을 드래그해 화면 우하단에 배치할 수 있습니다. Chrome이 창의 정확한 화면 좌표를 확장에서 강제로 지정하는 것은 허용하지 않습니다. 연결 탭과 Chrome은 열어 두어야 하며, 닫거나 브라우저를 다시 시작한 뒤에는 열기 버튼을 다시 눌러야 합니다. [Chrome의 항상 위 창 기능과 제한](https://developer.chrome.com/docs/web-platform/document-picture-in-picture)
+
+## atelier (Windows) 전용 연동
+
+0.8.0 수정본에 **atelier 0.9.14 이상**의 전용 연결을 추가했습니다. [연결 규격과 검증 안내](docs/atelier/README.md)를 확인하세요. 공용 서버를 먼저 반영한 뒤 같은 버전의 확장 파일을 교체합니다.
+
+1. [atelier 설치 안내](https://atelier-local-player.halehen14.chatgpt.site)에서 Windows 앱을 설치합니다.
+2. Sharflower **설정 → 앱 연동 → atelier (Windows)**에서 확장 ID를 복사합니다.
+3. atelier **설정 → Sharflower**에 ID를 등록하고 연결을 켭니다. Sharflower에서 **atelier 연결**을 누르고 Native Messaging 권한을 허용합니다.
+4. 음악 소스는 **자동** 또는 **atelier (Windows)**를 선택합니다. 첫 권한 승인 후 API가 나타나지 않으면 확장이나 Chrome을 재시작합니다. 이후 저장된 설정으로 자동 재연결합니다.
+
+편집한 곡명·아티스트·앨범·앨범 아티스트와 실제 커버를 방에 공유합니다. Apple 카탈로그 검색이나 별도 연결 프로그램은 사용하지 않습니다. 처음부터 일시정지 상태여도 공유하고 태그 수정·커버 삭제를 반영합니다. 정지·종료·연결 해제 시 활성 로컬 곡을 비웁니다.
+
+공유 커버는 최대 256×256, 64 KiB JPEG이며 실제 SHA-256을 검증합니다. 원본 음원·파일 경로·가사·전체 라이브러리는 보내지 않습니다. 내 앱 제어·창 열기를 지원하며 친구의 로컬 곡 열기·추천 링크·대기열·동기화는 지원하지 않습니다. Mac Apple Music과 기존 웹 플레이어 기능은 별도로 유지됩니다. **보내는 사람과 받는 사람 모두 atelier 지원 확장으로 업데이트해야 합니다.**
 
 ## Spotify 앱 연동
 

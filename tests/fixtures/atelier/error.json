@@ -1,0 +1,8 @@
+{
+  "id": "request-1",
+  "ok": false,
+  "error": {
+    "code": "unsupported_action",
+    "message": "Unsupported playback action."
+  }
+}

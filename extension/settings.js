@@ -127,7 +127,7 @@ function artwork(item) {
 }
 function musicCard(item) {
   const e = h('div', 'music-card'); const copy = h('div', 'music-copy');
-  copy.append(h('strong', '', item.title), h('small', '', `${item.artist || '아티스트 정보 없음'} · ${PLATFORM_NAMES[platformOfUrl(item.sourceUrl)] || ''} · ${item.type === 'album' ? '앨범' : '곡'}`)); e.append(artwork(item), copy); return e;
+  copy.append(h('strong', '', item.title), h('small', '', `${item.artist || '아티스트 정보 없음'}${item.album ? ` · ${item.album}` : ''}${item.albumArtist ? ` · 앨범 아티스트: ${item.albumArtist}` : ''} · ${PLATFORM_NAMES[platformOfUrl(item.sourceUrl)] || ''} · ${item.type === 'album' ? '앨범' : '곡'}`)); e.append(artwork(item), copy); return e;
 }
 function setup() {
   app.innerHTML = '<div class="shell"><aside><div class="brand"><span class="brand-mark" aria-hidden="true">✳</span>sharflower</div><nav class="nav" aria-label="설정 메뉴"></nav></aside><main><header class="header"><h1></h1><span class="connection"></span></header><div id="pane"></div></main></div><div id="status" role="status" hidden></div>';
@@ -280,7 +280,10 @@ async function recommendPane(pane) {
   const track = state.self.playback?.track;
   const now = card('지금 듣는 곡'); now.classList.add('recommend-now');
   if (track) {
-    now.append(musicCard(track)); now.append(button('지금 곡 추천', async () => { await api('/v1/recommendations', 'POST', { roomId: state.room.id, item: track, requestId: crypto.randomUUID() }); savedNotice(); }));
+    now.append(musicCard(track));
+    const recommend = button('지금 곡 추천', async () => { await api('/v1/recommendations', 'POST', { roomId: state.room.id, item: track, requestId: crypto.randomUUID() }); savedNotice(); });
+    recommend.disabled = platformOfUrl(track.sourceUrl) === 'atelier'; now.append(recommend);
+    if (recommend.disabled) now.append(h('p','muted','atelier 로컬 곡은 현재 정보와 커버를 공유하며 재생 가능한 추천 링크는 제공하지 않아요.'));
   } else now.append(h('p', 'muted', '연결한 음악 플레이어에서 곡을 재생하면 바로 추천할 수 있어요.'));
   pane.insertBefore(now, pane.querySelector('.card'));
   const form = h('form', 'card'); form.append(h('h3', '', '다른 곡이나 앨범 추천하기'));
@@ -319,7 +322,7 @@ function recommendationHistory(pane, userId, current, title) {
       const items = profile.history.filter(entry => historyType === 'all' || entry.item.type === historyType);
       if (!items.length) contents.append(h('p', 'empty', '아직 추천한 음악이 없어요.'));
       for (const entry of items) {
-        const link = h('a', 'history-row'); link.href = entry.item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer';
+        const link = h('a', 'history-row'); link.href = entry.item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer'; if (platformOfUrl(entry.item.sourceUrl) === 'atelier') { link.removeAttribute('href'); link.removeAttribute('target'); link.title='로컬 곡 · 웹에서 열 수 없음'; }
         const copy = h('div', 'music-copy'); copy.append(h('strong', '', entry.item.title), h('small', '', entry.item.artist));
         const time = h('time', '', relativeTime(entry.createdAt)); time.title = new Date(entry.createdAt).toLocaleString();
         link.append(artwork(entry.item), copy, time); contents.append(link);
@@ -438,7 +441,7 @@ async function profilePane(pane, revision) {
     receivedContents.append(h('p', 'muted', `불러온 반응 ${receivedItems.length}개 · 곡별로 모아 보여요.`));
     for (const { item, people } of groups.values()) {
       const group = h('div', 'reaction-history-group');
-      const link = h('a', 'history-row'); link.href = item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      const link = h('a', 'history-row'); link.href = item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer'; if (platformOfUrl(item.sourceUrl) === 'atelier') { link.removeAttribute('href'); link.removeAttribute('target'); link.title='로컬 곡 · 웹에서 열 수 없음'; }
       const copy = h('div', 'music-copy'); copy.append(h('strong', '', item.title), h('small', '', item.artist));
       link.append(artwork(item), copy); group.append(link);
       const list = h('ul', 'reaction-people');
@@ -486,18 +489,35 @@ async function profilePane(pane, revision) {
 }
 
 function appConnectionsPane(pane) {
-  const connections = state.appConnections || {}, spotify = connections.spotify || {}, apple = connections.apple || {};
+  const connections = state.appConnections || {}, spotify = connections.spotify || {}, apple = connections.apple || {}, atelier = connections.atelier || {};
   const section = card('앱 연동'); section.classList.add('flat-section', 'settings-section'); pane.append(section);
   const preference = h('label', 'field'); preference.append(h('span', '', '내 음악을 가져올 곳'));
   const select = h('select'); select.setAttribute('aria-label', '내 음악을 가져올 곳');
-  for (const [value, text] of [['auto', '자동 · 가장 최근 재생'], ['web', '웹 플레이어만'], ['spotify-app', 'Spotify 계정의 재생 기기'], ['apple-music-app', 'Mac Apple Music 앱']]) {
+  for (const [value, text] of [['auto', '자동 · 가장 최근 재생'], ['web', '웹 플레이어만'], ['spotify-app', 'Spotify 계정의 재생 기기'], ['apple-music-app', 'Mac Apple Music 앱'], ['atelier-app', 'atelier (Windows)']]) {
     const option = h('option', '', text); option.value = value; select.append(option);
   }
   select.value = state.settings.preferredSource || 'auto';
   select.addEventListener('change', () => task(() => request('UPDATE_SETTINGS', { patch: { preferredSource: select.value } }), select));
   preference.append(select); section.append(preference);
   section.append(h('p', 'muted', '웹 플레이어는 기존처럼 바로 연결돼요. 앱 연동은 아래에서 별도로 설정해 주세요.'));
-  const spotifyForm = h('form', 'app-connection'); spotifyForm.append(h('h3', '', 'Spotify 앱 · Spotify Connect'));
+  const atelierForm = h('form', 'app-connection'); atelierForm.dataset.provider = 'atelier'; atelierForm.append(h('h3', '', 'atelier (Windows)'));
+  atelierForm.append(h('p', 'muted', atelier.detail || 'Windows atelier 0.9.14 이상에서 현재 곡의 제목·아티스트·앨범명·실제 커버를 직접 읽어요. 외부 카탈로그 검색은 하지 않아요.'));
+  const atelierId = field(atelierForm, 'atelier 설정에 등록할 확장 프로그램 ID', { value: atelier.extensionId || chrome.runtime.id || '', readOnly: true });
+  atelierId.addEventListener('focus', () => atelierId.select());
+  const atelierActions = h('div', 'actions'); atelierActions.append(button('atelier용 확장 ID 복사', () => navigator.clipboard.writeText(atelierId.value), 'secondary', false));
+  const connectAtelier = button(atelier.enabled ? 'atelier 다시 연결' : 'atelier 연결', null); connectAtelier.type = 'submit';
+  atelierForm.addEventListener('submit', event => { event.preventDefault(); task(async () => {
+    const granted = await chrome.permissions.request({ permissions: ['nativeMessaging'] });
+    if (!granted) throw new Error('atelier 연결 권한을 허용해 주세요.');
+    await request('ATELIER_APP_CONNECT'); notice('atelier 연결 상태를 확인했어요.');
+  }, connectAtelier); });
+  atelierActions.append(connectAtelier);
+  if (atelier.enabled) atelierActions.append(button('atelier 연결 해제', () => request('ATELIER_APP_DISCONNECT'), 'text'));
+  if (atelier.reloadRequired) atelierActions.append(button('확장 다시 시작', () => chrome.runtime.reload(), 'secondary', false));
+  const atelierDownload = h('a', '', 'atelier 설치 및 연결 안내'); atelierDownload.href = 'https://atelier-local-player.halehen14.chatgpt.site'; atelierDownload.target = '_blank'; atelierDownload.rel = 'noopener noreferrer';
+  atelierForm.append(atelierActions, atelierDownload, h('p', 'muted', 'atelier 설정 → Sharflower에 위 ID를 등록한 뒤 atelier 연결을 켜세요. 태그와 실제 커버를 공유하며 원본 음원·파일 경로는 보내지 않아요. 친구 곡 재생·대기열 추가·동기화는 지원하지 않아요. 처음 권한 승인 뒤 오류가 나면 확장을 새로고침하거나 Chrome을 다시 시작하세요. 서버와 친구 확장에도 atelier 지원 버전이 필요해요.'));
+  section.append(atelierForm);
+  const spotifyForm = h('form', 'app-connection'); spotifyForm.dataset.provider = 'spotify'; spotifyForm.append(h('h3', '', 'Spotify 앱 · Spotify Connect'));
   spotifyForm.append(h('p', 'muted', spotify.authorized ? `계정 연결됨 · ${spotify.detail || '재생 기기를 확인하고 있어요.'}` : spotify.detail || 'Client ID를 저장한 뒤 Spotify 계정으로 로그인해 주세요. Client Secret은 사용하지 않아요.'));
   const clientId = field(spotifyForm, 'Spotify Client ID', { value: spotify.clientId || '', placeholder: '나중에 입력 가능', maxLength: 32, autocomplete: 'off', spellcheck: false });
   const save = button('Client ID 저장', null, 'secondary'); save.type = 'submit';
@@ -518,7 +538,7 @@ function appConnectionsPane(pane) {
   spotifyForm.append(actions, h('p', 'muted', 'Spotify Developer Dashboard에서 앱을 만들고 위 URI를 그대로 등록해 주세요. 개발 모드는 허용 사용자 등록이 필요하고 재생 제어·대기열 추가에는 Premium이 필요해요. 현재 재생 기기는 휴대폰이나 다른 컴퓨터일 수도 있어요.'));
   const docs = h('a', '', 'Spotify 앱 등록 안내'); docs.href = 'https://developer.spotify.com/dashboard'; docs.target = '_blank'; docs.rel = 'noopener noreferrer'; spotifyForm.append(docs);
   section.append(spotifyForm);
-  const appleForm = h('form', 'app-connection'); appleForm.append(h('h3', '', 'Mac Apple Music 앱'));
+  const appleForm = h('form', 'app-connection'); appleForm.dataset.provider = 'apple-music'; appleForm.append(h('h3', '', 'Mac Apple Music 앱'));
   appleForm.append(h('p', 'muted', apple.detail || 'macOS 14 이상에서 보조 프로그램 설치 후 연결해 주세요. iPhone·iPad 앱 연동은 지원하지 않아요.'));
   const extensionId = field(appleForm, '보조 프로그램 설치 시 입력할 확장 프로그램 ID', { value: apple.extensionId || chrome.runtime.id || '', readOnly: true });
   extensionId.addEventListener('focus', () => extensionId.select());

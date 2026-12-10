@@ -148,7 +148,8 @@ const appPlayers = new AppPlayers({ chrome, onChange: () => { chrome.runtime.sen
     else sources.set(id, { ...value, publicId: previous?.documentId === value.documentId ? previous.publicId : crypto.randomUUID(), reportedAt: Date.now(), startedAt: value.state === 'playing' &&
       (previous?.state !== 'playing' || previous?.track?.sourceUrl !== value.track?.sourceUrl) ? Date.now() : previous?.startedAt || 0 });
     const source = chooseSource();
-    if (source?.state === 'playing' && source.track) { lastOwnTrack = source.track; await chrome.storage.local.set({ lastOwnTrack }); }
+    if (source?.track && (source.state === 'playing' || source.provider === 'atelier')) { lastOwnTrack = source.track; await chrome.storage.local.set({ lastOwnTrack }); }
+    else if (lastOwnTrack?.platform === 'atelier') { lastOwnTrack = null; await chrome.storage.local.set({ lastOwnTrack }); }
     schedulePublish(); listenAlong.update(); await broadcast();
   }
 });
@@ -156,16 +157,16 @@ function chooseSource() {
   const now = Date.now();
   for (const [id, value] of sources) if (value.reportedAt < now - 65_000) sources.delete(id);
   const preferred = settings.preferredSource || 'auto';
-  const candidates = [...sources].filter(([id, source]) => preferred === 'auto' || preferred === 'web' && source.kind !== 'app' || preferred === 'spotify-app' && id === 'app:spotify' || preferred === 'apple-music-app' && id === 'app:apple');
+  const candidates = [...sources].filter(([id, source]) => preferred === 'auto' || preferred === 'web' && source.kind !== 'app' || preferred === 'spotify-app' && id === 'app:spotify' || preferred === 'apple-music-app' && id === 'app:apple' || preferred === 'atelier-app' && id === 'app:atelier');
   const playing = candidates.filter(([, source]) => source.state === 'playing').sort((a, b) => b[1].startedAt - a[1].startedAt);
   if (playing.length) representativeId = playing[0][0];
-  else if (!candidates.some(([id]) => id === representativeId)) representativeId = candidates.sort((a, b) => b[1].reportedAt - a[1].reportedAt)[0]?.[0];
+  else if (!candidates.some(([id]) => id === representativeId) || !sources.get(representativeId)?.track) representativeId = candidates.sort((a, b) => Number(Boolean(b[1].track)) - Number(Boolean(a[1].track)) || b[1].reportedAt - a[1].reportedAt)[0]?.[0];
   return sources.get(representativeId);
 }
 function overlayState() {
   const source = chooseSource();
   const self = snapshot.self ? { ...snapshot.self, online: true,
-    playback: { track: songTitles.get(lastOwnTrack, settings.songTitleLanguage), state: source?.state === 'playing' ? 'playing' : 'paused' } } : null;
+    playback: { track: songTitles.get(lastOwnTrack?.platform === 'atelier' && source?.provider !== 'atelier' ? null : lastOwnTrack, settings.songTitleLanguage), state: source?.state === 'playing' ? 'playing' : 'paused' } } : null;
   return { ...snapshot, self, connected, settings, following: listenAlong.view(),
     controls: { kind: source?.kind || 'web', queueReason: source?.queueReason || '', queueAlbums: source?.provider !== 'spotify', sourceId: source ? source.publicId || `${representativeId}:${source.documentId || source.platform}` : null, connected: Boolean(source), sync: Boolean(source?.capabilities?.sync), platform: source?.platform || platformOfUrl(source?.track?.sourceUrl), queue: Boolean(source?.track && source?.capabilities?.queue), play: Boolean(source?.capabilities?.play),
       previous: Boolean(source?.capabilities?.previous), next: Boolean(source?.capabilities?.next) } };
@@ -268,8 +269,8 @@ function schedulePublish() {
     publishChain = publishChain.catch(() => {}).then(async () => {
       if (!token || !settings.sharePlayback) return;
       const source = chooseSource();
-      const track = source?.state === 'playing' ? source.track : lastOwnTrack;
-      await api('/v1/playback', { method: 'POST', body: { state: source?.state || 'stopped', track: songTitles.get(track, settings.songTitleLanguage), timing: source?.track?.sourceUrl === track?.sourceUrl ? outgoingTiming(source, Date.now(), serverRoundTripMs / 2) : null, updateTitle: true } });
+      const track = source?.provider === 'atelier' ? source.track : source?.state === 'playing' ? source.track : lastOwnTrack;
+      await api('/v1/playback', { method: 'POST', body: { state: source?.state || 'stopped', track: songTitles.get(track, settings.songTitleLanguage), timing: source?.track?.sourceUrl === track?.sourceUrl ? outgoingTiming(source, Date.now(), serverRoundTripMs / 2) : null, updateTitle: true, updateMetadata: source?.provider === 'atelier' } });
     }).catch(() => {});
   }, 150);
 }
@@ -387,6 +388,7 @@ async function handle(message, sender) {
     const source = chooseSource(), track = source?.track || lastOwnTrack;
     if (!token || !snapshot.room || message.roomId !== snapshot.room.id) throw new Error('추천할 방을 먼저 선택해 주세요.');
     if (!source?.track || !track || track.sourceUrl !== message.sourceUrl) throw new Error('현재 곡이 변경됐어요. 다시 선택해 주세요.');
+    if (track.platform === 'atelier') throw new Error('atelier 로컬 곡은 재생 가능한 추천 링크로 공유할 수 없어요.');
     const server = settings.serverUrl, account = snapshot.self?.id, roomId = snapshot.room.id;
     await api('/v1/recommendations', { method: 'POST', body: { roomId, item: songTitles.get(track, settings.songTitleLanguage), requestId: crypto.randomUUID() } });
     if (settings.serverUrl === server && snapshot.self?.id === account && snapshot.room?.id === roomId) await acceptSnapshot(await api('/v1/state'));
@@ -404,6 +406,7 @@ async function handle(message, sender) {
   }
   if (message.type === 'OPEN_MUSIC') {
     const item = musicItem({ sourceUrl: message.url, title: '음악' });
+    if (item.platform === 'atelier') throw new Error('친구의 로컬 음원은 웹에서 열거나 가져올 수 없어요.');
     await chrome.tabs.create({ url: item.sourceUrl }); return null;
   }
   if (message.type === 'QUEUE_NEXT') {
@@ -474,7 +477,11 @@ async function handle(message, sender) {
     } else await chrome.tabs.create({ url });
     return null;
   }
-  if (['SPOTIFY_CONFIGURE', 'SPOTIFY_CONNECT', 'SPOTIFY_DISCONNECT', 'APPLE_APP_CONNECT', 'APPLE_APP_DISCONNECT'].includes(message.type)) {
+  if (['SPOTIFY_CONFIGURE', 'SPOTIFY_CONNECT', 'SPOTIFY_DISCONNECT', 'APPLE_APP_CONNECT', 'APPLE_APP_DISCONNECT', 'ATELIER_APP_CONNECT', 'ATELIER_APP_DISCONNECT'].includes(message.type)) {
+    if (message.type === 'ATELIER_APP_CONNECT') {
+      const health = await api('/health');
+      if (health.atelierNativeProtocol !== 1) throw new Error('공유 서버에 atelier 지원 업데이트가 필요해요. 서버를 먼저 갱신해 주세요.');
+    }
     await appPlayers.handle(message.type, message); return null;
   }
   if (message.type === 'GET_APP') return { ...overlayState(), appConnections: appPlayers.view(), source: songTitles.get(chooseSource()?.track || null, settings.songTitleLanguage) };
@@ -501,7 +508,7 @@ async function handle(message, sender) {
   if (message.type === 'UPDATE_SETTINGS') {
     const patch = {};
     for (const key of ['overlayEnabled', 'hideOfflineUsers', 'sharePlayback', 'shareLastActive']) if (typeof message.patch?.[key] === 'boolean') patch[key] = message.patch[key];
-    if (['auto', 'web', 'spotify-app', 'apple-music-app'].includes(message.patch?.preferredSource)) patch.preferredSource = message.patch.preferredSource;
+    if (['auto', 'web', 'spotify-app', 'apple-music-app', 'atelier-app'].includes(message.patch?.preferredSource)) patch.preferredSource = message.patch.preferredSource;
     if (['auto', 'light', 'dark'].includes(message.patch?.theme)) patch.theme = message.patch.theme;
     if (Object.hasOwn(SONG_TITLE_LANGUAGES, message.patch?.songTitleLanguage)) patch.songTitleLanguage = message.patch.songTitleLanguage;
     if (Array.isArray(message.patch?.hiddenSites)) patch.hiddenSites = message.patch.hiddenSites.filter(site => /^[a-z0-9.-]+$/i.test(site)).slice(0, 100);
@@ -511,7 +518,8 @@ async function handle(message, sender) {
     }
     settings = { ...settings, ...patch }; await chrome.storage.local.set({ settings });
     const selected = chooseSource();
-    if (selected?.state === 'playing' && selected.track) { lastOwnTrack = selected.track; await chrome.storage.local.set({ lastOwnTrack }); }
+    if ((selected?.state === 'playing' || selected?.provider === 'atelier') && selected.track) { lastOwnTrack = selected.track; await chrome.storage.local.set({ lastOwnTrack }); }
+    else if (lastOwnTrack?.platform === 'atelier') { lastOwnTrack = null; await chrome.storage.local.set({ lastOwnTrack }); }
     listenAlong.update(); await broadcast(); schedulePublish(); return overlayState();
   }
   if (message.type === 'REFRESH_PERMISSION') { await registerOverlay(); await broadcast(); return null; }
@@ -551,7 +559,7 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 });
 chrome.permissions.onAdded.addListener(() => { ready.then(registerOverlay).then(broadcast).catch(() => {}); });
 chrome.permissions.onRemoved.addListener(() => { ready.then(registerOverlay).then(broadcast).catch(() => {}); });
-chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'sharflower-reconnect') ready.then(() => { connect(); appPlayers.poll('spotify').catch(() => {}); appPlayers.poll('apple').catch(() => {}); broadcast().catch(() => {}); schedulePublish(); }); });
+chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'sharflower-reconnect') ready.then(() => { connect(); appPlayers.poll('spotify').catch(() => {}); appPlayers.poll('apple').catch(() => {}); appPlayers.poll('atelier').catch(() => {}); broadcast().catch(() => {}); schedulePublish(); }); });
 const attachOpenTabs = () => ready.then(() => restoreMusicSources(true)).then(registerOverlay).then(broadcast).catch(() => {});
 chrome.runtime.onStartup.addListener(() => { ready.then(() => listenAlong.stop()).then(attachOpenTabs).catch(() => {}); });
 chrome.runtime.onInstalled.addListener(attachOpenTabs);

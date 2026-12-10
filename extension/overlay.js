@@ -8,9 +8,9 @@
     music: '<path d="M9 18V5l11-2v13M9 8l11-2"/><ellipse cx="5.5" cy="18" rx="3.5" ry="3"/><ellipse cx="16.5" cy="16" rx="3.5" ry="3"/>'
   };
   const platformOf = item => {
-    try { return ({ 'music.youtube.com': 'youtube-music', 'open.spotify.com': 'spotify', 'music.apple.com': 'apple-music' })[new URL(item?.sourceUrl).hostname] || null; } catch { return null; }
+    try { const url = new URL(item?.sourceUrl); if (url.protocol === 'atelier:' && url.hostname === 'track' && /^\/[a-f0-9]{64}$/.test(url.pathname) && !url.search && !url.hash) return 'atelier'; return ({ 'music.youtube.com': 'youtube-music', 'open.spotify.com': 'spotify', 'music.apple.com': 'apple-music' })[new URL(item?.sourceUrl).hostname] || null; } catch { return null; }
   };
-  const platformName = platform => ({ 'youtube-music': 'YouTube Music', spotify: 'Spotify', 'apple-music': 'Apple Music' })[platform] || '지원하지 않는 플랫폼';
+  const platformName = platform => ({ 'youtube-music': 'YouTube Music', spotify: 'Spotify', 'apple-music': 'Apple Music', atelier: 'atelier' })[platform] || '지원하지 않는 플랫폼';
   const openLabel = platform => platform === 'youtube-music' ? '유튜브 뮤직에서 열기' : `${platformName(platform)}에서 열기`;
   const reactions = [['heart', '❤️', '하트'], ['exclamation', '❗', '느낌표'], ['firework', '🎉', '폭죽'], ['thumbsup', '👍', '따봉'], ['laugh', '😄', '웃음']];
   const reactionGlyph = value => reactions.find(([id]) => id === value)?.[1] || (value === 'victory' ? '✌️' : null);
@@ -197,6 +197,7 @@
       return Boolean(this.state.controls?.connected && this.state.controls?.queue !== false && !(item?.type === 'album' && this.state.controls?.queueAlbums === false) && platform && platform === platformOf(item));
     }
     queueReason(item) {
+      if (platformOf(item) === 'atelier') return '로컬 곡은 정보와 커버만 공유해요. 친구 곡을 웹에서 열거나 대기열에 추가할 수 없어요.';
       if (!this.state.controls?.connected) return '음악 웹 플레이어에서 음악을 먼저 재생해 주세요.';
       const platform = this.state.controls?.platform || platformOf(this.state.self?.playback?.track);
       if (platform !== platformOf(item)) return `같은 플랫폼에서만 다음 곡으로 추가할 수 있어요. 현재 내 플랫폼: ${platformName(platform)}`;
@@ -312,7 +313,7 @@
     }
     updateOwnSongMenu() {
       const add = this.songMenu?.querySelector('.recommend-current');
-      if (add) add.disabled = Boolean(this.recommendPending || !this.state.connected || !this.state.room || !this.state.controls?.connected);
+      if (add) add.disabled = Boolean(this.recommendPending || !this.state.connected || !this.state.room || !this.state.controls?.connected || platformOf(this.menuContext?.item) === 'atelier');
     }
     showOwnSongMenu(anchor) {
       if (this.menuContext?.anchor === anchor) { this.closeSongMenu(); return; }
@@ -333,7 +334,14 @@
         } catch (error) { this.toast(error.message || '추천하지 못했어요.'); }
         finally { this.recommendPending = false; add.removeAttribute('aria-busy'); this.updateOwnSongMenu(); }
       });
-      menu.append(head, add); this.root.append(menu); this.updateOwnSongMenu();
+      menu.append(head);
+      if (platformOf(track) === 'atelier') {
+        menu.append(this.el('p','song-artist',track.artist || '아티스트 정보 없음'));
+        if (track.album || platformOf(track) === 'atelier') menu.append(this.el('p','song-album',track.album || '앨범 정보 없음'));
+        if (track.albumArtist || platformOf(track) === 'atelier') menu.append(this.el('p','song-album-artist','앨범 아티스트: '+(track.albumArtist || '정보 없음')));
+        menu.append(this.el('p','queue-reason','로컬 곡은 정보와 커버를 공유해요. 재생 가능한 추천 링크는 제공하지 않아요.'));
+      }
+      menu.append(add); this.root.append(menu); this.updateOwnSongMenu();
       const rect = anchor.getBoundingClientRect(), bounds = menu.getBoundingClientRect();
       menu.style.left = `${Math.max(12, Math.min(this.view.innerWidth - bounds.width - 12, rect.right - bounds.width))}px`;
       menu.style.top = `${Math.max(12, Math.min(this.view.innerHeight - bounds.height - 12, rect.top - bounds.height - 8))}px`;
@@ -368,15 +376,19 @@
           if (current) current.disabled = !this.canQueue(this.menuContext.item);
         }
       });
-      const open = this.el('button', '', openLabel(platformOf(track))); open.type = 'button';
+      const open = this.el('button', '', platformOf(track) === 'atelier' ? '로컬 곡 · 웹에서 열 수 없음' : openLabel(platformOf(track))); open.type = 'button'; open.disabled = platformOf(track) === 'atelier';
       open.addEventListener('click', () => { this.closeSongMenu(); this.action('music', { url: track.sourceUrl }); });
       const reason = this.el('p', 'queue-reason', this.queueReason(track)); reason.hidden = !reason.textContent;
-      menu.append(header, this.el('p', 'song-platform', `플랫폼: ${platformName(platformOf(track))} · ${track.type === 'album' ? '앨범' : '곡'}`), add, open, reason);
+      menu.append(header);
+      if (platformOf(track) === 'atelier') menu.append(this.el('p','song-artist',track.artist || '아티스트 정보 없음'));
+      if (track.album || platformOf(track) === 'atelier') menu.append(this.el('p','song-album',track.album || '앨범 정보 없음'));
+      if (track.albumArtist || platformOf(track) === 'atelier') menu.append(this.el('p','song-album-artist','앨범 아티스트: '+(track.albumArtist || '정보 없음')));
+      menu.append(this.el('p', 'song-platform', `플랫폼: ${platformName(platformOf(track))} · ${track.type === 'album' ? '앨범' : '곡'}`), add, open, reason);
       this.root.append(menu);
       const rect = anchor.getBoundingClientRect(); const bounds = menu.getBoundingClientRect();
       menu.style.left = `${Math.max(12, Math.min(this.view.innerWidth - bounds.width - 12, rect.right - bounds.width))}px`;
       menu.style.top = `${Math.max(12, Math.min(this.view.innerHeight - bounds.height - 12, rect.top - bounds.height - 8))}px`;
-      (add.disabled ? open : add).focus({ preventScroll: true });
+      (add.disabled ? open.disabled ? close : open : add).focus({ preventScroll: true });
     }
     makeRow(id) {
       const row = this.el('div', 'row'); row.dataset.userId = id;
@@ -402,12 +414,13 @@
       }
       for (const anchor of [main, bubble, rec]) anchor.addEventListener('click', event => {
         event.preventDefault();
-        if (!anchor.hasAttribute('href')) return;
+        if (!anchor.hasAttribute('href') && anchor.dataset.local !== 'true') return;
         if (anchor === rec) this.showSongMenu(id, anchor, true);
         else if (id === this.state.self?.id && anchor === main) { this.closeSongMenu(false); this.action('focus-source'); }
         else if (id === this.state.self?.id) this.showOwnSongMenu(anchor);
         else this.showSongMenu(id, anchor);
       });
+      for (const anchor of [main, bubble]) anchor.addEventListener('keydown', event => { if (anchor.dataset.local === 'true' && ['Enter', ' '].includes(event.key)) { event.preventDefault(); anchor.click(); } });
       avatar.addEventListener('click', () => id === this.state.self?.id ? this.action('profile', { userId: id }) : this.showReactionMenu(id, avatar));
       const roomSwitcher = this.el('div', 'room-switcher'); roomSwitcher.hidden = true;
       roomSwitcher.setAttribute('role', 'group'); roomSwitcher.setAttribute('aria-label', '방 선택');
@@ -467,13 +480,20 @@
       if (track) {
         const changed = p.main.dataset.track && p.main.dataset.track !== track.sourceUrl;
         p.main.dataset.track = track.sourceUrl;
-        const description = `${track.title}${track.artist ? ` · ${track.artist}` : ''} · ${playing ? '지금 듣는 중' : user.online ? '마지막으로 들은 곡' : '오프라인'}${own ? ` · 연결된 ${platformName(platformOf(track))} 탭으로 이동` : ''}`;
+        const description = `${track.title}${track.artist ? ` · ${track.artist}` : ''}${track.album ? ` · ${track.album}` : ''} · ${playing ? '지금 듣는 중' : user.online ? '마지막으로 들은 곡' : '오프라인'}${own ? ` · 연결된 ${platformName(platformOf(track))} 탭으로 이동` : ''}`;
         p.main.href = track.sourceUrl; p.main.title = description; p.main.setAttribute('aria-label', description);
         p.bubble.href = track.sourceUrl; if (p.bubble.textContent !== track.title) p.bubble.textContent = track.title; p.bubble.title = own ? `${track.title} · 현재 곡 추천` : description; p.bubble.setAttribute('aria-label', p.bubble.title);
+        for (const anchor of [p.main, p.bubble]) {
+          const local = platformOf(track) === 'atelier'; anchor.dataset.local = String(local);
+          if (local) { anchor.removeAttribute('href'); anchor.setAttribute('role','button'); anchor.tabIndex = 0; }
+          else { anchor.removeAttribute('role'); anchor.removeAttribute('tabindex'); }
+        }
+        if (platformOf(track) === 'atelier' && own) { p.main.title = `${track.title} · atelier 창 열기`; p.main.setAttribute('aria-label',p.main.title); p.bubble.title = `${track.title} · 로컬 곡 정보`; p.bubble.setAttribute('aria-label',p.bubble.title); }
         art(p.main, track);
         if (changed && !(this.view.matchMedia('(prefers-reduced-motion: reduce)')?.matches ?? true)) p.main.animate([{ opacity: .5, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }], { duration: 240 });
       } else {
         p.main.removeAttribute('href'); p.bubble.removeAttribute('href');
+        for (const anchor of [p.main,p.bubble]) { anchor.dataset.local = 'false'; anchor.removeAttribute('role'); anchor.removeAttribute('tabindex'); }
         p.bubble.textContent = user.sharePlayback === false && !own ? '재생 정보 비공개' : '아직 들은 곡이 없어요';
         p.bubble.title = p.bubble.textContent;
       }

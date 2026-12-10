@@ -1,5 +1,7 @@
 # Sharflower 공용 공유 서버
 
+atelier 전용 연결은 `/health`의 `atelierNativeProtocol: 1`로 확인합니다. 현재 곡의 제목·앨범·앨범 아티스트·제한된 JPEG를 기존 playback JSON에 저장하므로 DB 스키마 변경은 없습니다. 첫 paused 공유와 편집을 반영하고 정지·만료 시 활성 로컬 곡을 비우며, 로컬 URI의 추천 등록은 거부합니다. 서버를 먼저 배포하고 보내는 쪽·받는 쪽 확장을 업데이트합니다.
+
 https://sharflower-music-rooms.lucidchant5.chatgpt.site
 
 Cloudflare Workers ESM + D1 API. Sites가 `DB` 바인딩과 `drizzle/` 마이그레이션을 적용합니다. 방·기기 세션·프로필·추천·받은 반응은 데이터베이스에 보관하며 Worker 메모리에 의존하지 않습니다. 공용 상태 전송은 3초 HTTP 폴링과 20초 접속 확인, 65초 유효기간을 사용합니다. 로컬 Node/WebSocket 서버는 상위 `server/`에 있습니다.

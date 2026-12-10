@@ -5,7 +5,7 @@ import { randomBytes, randomUUID, createHash, scrypt as scryptCallback, timingSa
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer, WebSocket } from 'ws';
-import { musicItem, safeImage } from '../extension/shared.js';
+import { musicItem, safeImage, verifyMusicArtwork } from '../extension/shared.js';
 import { readFileSync } from 'node:fs';
 import { reactionRoute } from './reactions.js';
 import { activeRoomExpression, joinedRoomsSql, roomSummary, roomRoute } from './rooms.js';
@@ -103,6 +103,8 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
   const recommendation = row => row ? { id: row.id, roomId: row.room_id, senderId: row.sender_id, item: JSON.parse(row.item), createdAt: row.created_at } : null;
   function member(user, roomId = null, self = false) {
     const playback = one('SELECT * FROM playback WHERE user_id = ?', user.id);
+    const storedTrack = playback?.item ? JSON.parse(playback.item) : null;
+    const localVisible = storedTrack?.platform !== 'atelier' || playback.received_at > clock() - 65_000 && (self || online(user.id));
     const joined = roomId && one('SELECT joined_at FROM members WHERE room_id = ? AND user_id = ?', roomId, user.id);
     return {
       ...(self ? { receivedReactionVersion: one('SELECT COALESCE(MAX(seq), 0) AS version FROM reactions WHERE recipient_id = ?', user.id).version } : {}),
@@ -110,8 +112,8 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
       online: online(user.id), joinedAt: joined?.joined_at || 0,
       lastActiveAt: user.share_activity || self ? user.last_active : null,
       sharePlayback: Boolean(user.share_playback), shareLastActive: Boolean(user.share_activity),
-      playback: user.share_playback && playback ? { track: playback.item ? JSON.parse(playback.item) : null,
-        state: playback.received_at > clock() - 65_000 ? playback.state : 'unknown', receivedAt: playback.received_at, timing: playback.timing ? JSON.parse(playback.timing) : null } : null,
+      playback: user.share_playback && playback ? { track: localVisible ? storedTrack : null,
+        state: localVisible && playback.received_at > clock() - 65_000 ? playback.state : 'unknown', receivedAt: playback.received_at, timing: localVisible && playback.timing ? JSON.parse(playback.timing) : null } : null,
       recommendation: roomId ? recommendation(one('SELECT * FROM recommendations WHERE room_id = ? AND sender_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 1', roomId, user.id)) : null
     };
   }
@@ -156,7 +158,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
       }
       const url = new URL(req.url, 'http://localhost'), path = url.pathname;
       const reactionPost = req.method === 'POST' && path === '/v1/reactions';
-      if (req.method === 'GET' && path === '/health') return json(200, { ok: true, service: 'sharflower', version: packageInfo.version, playbackTiming: true });
+      if (req.method === 'GET' && path === '/health') return json(200, { ok: true, service: 'sharflower', version: packageInfo.version, playbackTiming: true, atelierNativeProtocol: 1, platforms: ['youtube-music', 'spotify', 'apple-music', 'atelier'] });
       if (req.method === 'GET' && assets.has(path)) {
         const [file, mime] = assets.get(path);
         res.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8`, 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'" });
@@ -211,15 +213,16 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
         if (!['playing', 'paused', 'stopped', 'unknown'].includes(body.state)) fail(400, '재생 상태를 확인해 주세요.');
         const previous = one('SELECT item, state FROM playback WHERE user_id = ?', userId);
         let item = previous?.item || null;
-        if (body.track && (body.state === 'playing' || body.updateTitle === true)) {
-          const track = validateMusic(body.track);
-          if (body.state === 'playing') item = JSON.stringify(track);
+        if (body.track && (body.state === 'playing' || body.updateTitle === true || body.updateMetadata === true)) {
+          const track = await verifyMusicArtwork(validateMusic(body.track));
+          if (body.state === 'playing' || body.state === 'paused' && body.updateMetadata === true && track.platform === 'atelier') item = JSON.stringify(track);
           else if (item && body.updateTitle === true) {
             const last = JSON.parse(item);
             // Language changes can rename the last played song without replacing it with an unplayed selection.
             if (last.sourceUrl === track.sourceUrl) item = JSON.stringify({ ...last, title: track.title });
           }
         }
+        if (item && JSON.parse(item).platform === 'atelier' && (!['playing','paused'].includes(body.state) || !body.track || musicItem(body.track).platform !== 'atelier')) item = null;
         const timing = playbackTiming(body.timing);
         const boundTiming = timing && body.track && item && validateMusic(body.track).sourceUrl === JSON.parse(item).sourceUrl ? JSON.stringify(timing) : null;
         run('INSERT INTO playback (user_id, item, state, received_at, timing) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET item = excluded.item, state = excluded.state, received_at = excluded.received_at, timing = excluded.timing', userId, item, body.state, clock(), boundTiming);
@@ -233,7 +236,9 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
         const room = currentRoom(userId);
         if (!room) fail(409, '먼저 방을 만들거나 참여해 주세요.');
         if (body.roomId !== undefined && body.roomId !== room.id) fail(409, '선택한 방이 변경되었습니다.');
-        const item = validateMusic(body.item); const id = randomUUID();
+        const item = validateMusic(body.item);
+        if (item.platform === 'atelier') fail(400, 'atelier 로컬 곡은 추천 링크로 사용할 수 없어요.');
+        const id = randomUUID();
         transaction(() => {
           run('UPDATE recommendations SET active = 0 WHERE room_id = ? AND sender_id = ?', room.id, userId);
           run('INSERT INTO recommendations VALUES (?, ?, ?, ?, 1, ?)', id, room.id, userId, JSON.stringify(item), clock());
