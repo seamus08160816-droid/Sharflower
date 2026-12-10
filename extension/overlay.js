@@ -563,16 +563,31 @@
         const user = this.menuContext.userId === state.self?.id ? state.self : members.find(member => member.id === this.menuContext.userId);
         const item = this.menuContext.recommendation ? user?.recommendation?.item : user?.playback?.track;
         if (!user || item?.sourceUrl !== this.menuContext.url) this.closeSongMenu(false);
-        else if (this.menuContext.kind === 'reaction') {
-          this.songMenu.querySelectorAll('.emoji-choice').forEach(button => { button.disabled = !item || !state.connected || !state.room; });
-          this.updateFollowButton(user);
-        }
-        else if (this.menuContext.kind === 'own-song') this.updateOwnSongMenu();
-        else if (!item) this.closeSongMenu(false);
         else {
-          this.songMenu.querySelector('.queue-next').disabled = this.queuePending || !this.canQueue(item);
-          const reason = this.songMenu.querySelector('.queue-reason');
-          reason.textContent = this.queueReason(item); reason.hidden = !reason.textContent;
+          this.menuContext.item = item;
+          const fields = this.menuContext.kind === 'reaction' ? {
+            '.song-menu-head strong': user.displayName,
+            '.reaction-song': item?.title || '공개된 곡이 없어요.'
+          } : {
+            '.song-menu-head strong': item?.title,
+            '.song-artist': item?.artist || '아티스트 정보 없음',
+            '.song-album': item?.album || '앨범 정보 없음',
+            '.song-album-artist': '앨범 아티스트: ' + (item?.albumArtist || '정보 없음')
+          };
+          for (const [selector, text] of Object.entries(fields)) {
+            const node = this.songMenu.querySelector(selector);
+            if (node && node.textContent !== text) node.textContent = text;
+          }
+          if (this.menuContext.kind === 'reaction') {
+            this.songMenu.querySelectorAll('.emoji-choice').forEach(button => { button.disabled = !item || !state.connected || !state.room; });
+            this.updateFollowButton(user);
+          } else if (this.menuContext.kind === 'own-song') this.updateOwnSongMenu();
+          else if (!item) this.closeSongMenu(false);
+          else {
+            this.songMenu.querySelector('.queue-next').disabled = this.queuePending || !this.canQueue(item);
+            const reason = this.songMenu.querySelector('.queue-reason');
+            reason.textContent = this.queueReason(item); reason.hidden = !reason.textContent;
+          }
         }
       }
       for (const [id, p] of this.rows) if (!keep.has(id)) { p.row.remove(); this.rows.delete(id); }

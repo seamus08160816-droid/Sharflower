@@ -69,6 +69,12 @@ test('real Chrome native port shares atelier metadata/artwork with another profi
   await own.settings.locator('[data-tab=recommend]').click(); await expect(own.settings.getByRole('button', { name: '지금 곡 추천', exact: true })).toBeDisabled();
   const edited = { ...playing.track, title: '직접 편집한 제목', artist: '', album: '직접 편집한 앨범', albumArtist: '직접 편집한 앨범 아티스트', coverUrl: '', artworkHash: '' };
   await save({ revision: native.revision + 10, track: edited }); await expect.poll(async () => (await shared())?.track).toEqual(edited); await expect(image).toBeHidden();
+  await expect(row.locator('.bubble')).toHaveText(edited.title);
+  await expect(menu.locator('.song-menu-head strong')).toHaveText(edited.title);
+  await expect(menu.locator('.song-artist')).toHaveText('아티스트 정보 없음');
+  await expect(menu.locator('.song-album')).toHaveText(edited.album);
+  await expect(menu.locator('.song-album-artist')).toContainText(edited.albumArtist);
+  await expect(menu.locator('.menu-close')).toBeFocused();
   await own.rpc({ type: 'UPDATE_SETTINGS', patch: { sharePlayback: false } }); await expect.poll(shared).toBe(null);
   await own.rpc({ type: 'UPDATE_SETTINGS', patch: { sharePlayback: true } }); await expect.poll(async () => (await shared())?.track?.title).toBe(edited.title);
   await save({ state: 'stopped', revision: native.revision + 1, track: null, positionMs: 0, durationMs: 0 }); await expect.poll(async () => (await shared())?.track).toBe(null);
