@@ -17,6 +17,8 @@ test('native version update preserves identity, five rooms, owners, selection, p
   t.after(async () => { await context?.close(); await app.close(); await rm(folder, { recursive: true, force: true }); });
   context = await chromium.launchPersistentContext('', { executablePath, headless: true, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'] });
   context.setDefaultTimeout(10_000);
+  await context.route('https://music.youtube.com/**', route => route.fulfill({ path: resolve('tests/fixtures/music.html'), contentType: 'text/html' }));
+  await context.route('https://lh3.googleusercontent.com/**', route => route.abort());
   const cdp = await context.browser().newBrowserCDPSession();
   const { id } = await cdp.send('Extensions.loadUnpacked', { path: extension });
   let settings = await context.newPage(); const url = `chrome-extension://${id}/settings.html`;
@@ -32,7 +34,11 @@ test('native version update preserves identity, five rooms, owners, selection, p
   const avatarUrl = `data:image/png;base64,${(await readFile(resolve('extension/icons/icon-128.png'))).toString('base64')}`;
   await rpc({ type: 'API', path: '/v1/me', method: 'PATCH', body: { displayName: '업데이트 후에도 같은 사람', avatarUrl } });
   await rpc({ type: 'API', path: '/v1/recommendations', method: 'POST', body: { roomId: rooms[1].id, requestId: crypto.randomUUID(), item: { title: '업데이트 전에 추천한 곡', sourceUrl: 'https://music.youtube.com/watch?v=abcdefghijk' } } });
-  await rpc({ type: 'UPDATE_SETTINGS', patch: { hideOfflineUsers: true, theme: 'dark', hiddenSites: ['hidden.example'] } });
+  await rpc({ type: 'UPDATE_SETTINGS', patch: { hideOfflineUsers: true, hideInactiveUsers: true, maxVisibleFriends: 4, theme: 'dark', hiddenSites: ['hidden.example'] } });
+  const music = await context.newPage(); await music.goto('https://music.youtube.com/watch?v=fixture0001');
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).controls.sync).toBe(true);
+  await music.locator('#sharflower-root').getByRole('button', { name: '오버레이 최소화', exact: true }).click();
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).settings.overlayMinimized).toBe(true);
   const before = await rpc({ type: 'GET_APP' });
   const beforeToken = await settings.evaluate(async base => (await chrome.storage.local.get('credentials')).credentials[base], base);
   assert.ok(beforeToken);
@@ -48,6 +54,7 @@ test('native version update preserves identity, five rooms, owners, selection, p
   assert.equal(await settings.evaluate(() => chrome.runtime.getManifest().version), manifest.version, 'Chrome loaded the newer version');
   assert.equal(await settings.evaluate(() => chrome.runtime.id), id, 'the extension identity remains unchanged');
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).connected).toBe(true);
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).controls.sync).toBe(true);
   const after = await rpc({ type: 'GET_APP' });
   assert.equal(after.self.id, initial.self.id);
   assert.deepEqual(after.rooms.map(room => [room.id, room.ownerId]), before.rooms.map(room => [room.id, room.ownerId]));
@@ -55,6 +62,8 @@ test('native version update preserves identity, five rooms, owners, selection, p
   assert.equal(after.self.displayName, before.self.displayName); assert.equal(after.self.avatarUrl, avatarUrl);
   assert.equal(after.self.recommendation.id, before.self.recommendation.id);
   assert.equal(after.settings.hideOfflineUsers, true); assert.equal(after.settings.theme, 'dark');
+  assert.equal(after.settings.hideInactiveUsers, true); assert.equal(after.settings.maxVisibleFriends, 4); assert.equal(after.settings.overlayMinimized, true);
+  assert.equal(await music.evaluate(() => fixture.index), 0, 'sync capability recovers without changing the song after extension reload');
   assert.deepEqual(after.settings.hiddenSites, ['hidden.example']);
   const afterToken = await settings.evaluate(async base => (await chrome.storage.local.get('credentials')).credentials[base], base);
   assert.ok(afterToken === beforeToken, 'the same credential is reused without creating an account');

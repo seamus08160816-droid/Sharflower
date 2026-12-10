@@ -1,7 +1,7 @@
 (() => {
   if (globalThis.__sharflowerSource) return;
   globalThis.__sharflowerSource = true;
-  let metadata = null; let sequence = 0; let pending; let media; let lastState = ''; let lastSentAt = 0; let lastTiming;
+  let metadata = null; let sequence = 0; let pending; let media; let lastState = ''; let lastSentAt = 0; let lastTiming; let readingMetadata = false;
   const bar = () => document.querySelector('ytmusic-player-bar');
   function buttons() {
     const root = bar();
@@ -11,6 +11,8 @@
   }
   const usable = node => Boolean(node && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
   function read() {
+    readingMetadata = true;
+    try { document.dispatchEvent?.(new Event('sharflower:request-metadata')); } finally { readingMetadata = false; }
     const root = bar(); const video = document.querySelector('video, audio'); const controls = buttons();
     const ad = Boolean(document.querySelector('.ad-showing, .ad-interrupting'));
     const anchor = root?.querySelector('a[href*="watch?v="]');
@@ -49,7 +51,7 @@
       if (typeof event.detail !== 'string' || event.detail.length > 4096) return;
       const value = JSON.parse(event.detail);
       metadata = value && /^[\w-]{11}$/.test(value.id) ? { id: value.id, title: String(value.title || '').slice(0, 200), artist: String(value.artist || '').slice(0, 200), canSync: value.canSync === true } : null;
-      schedule();
+      if (!readingMetadata) schedule();
     } catch { /* Invalid page metadata is ignored. */ }
   });
   new MutationObserver(() => { attachMedia(); schedule(); }).observe(document.documentElement, { childList: true, subtree: true });

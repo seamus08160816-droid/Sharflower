@@ -43,6 +43,16 @@
     @media(max-width:340px){.own .row-footer{grid-column:1/-1}.follow-status{flex:1}}
     @media(prefers-contrast:more){.bubble,.own .controls,.more,.notice,.song-menu{background:var(--sf-surface-fallback,#fffae9ed)}}
     @supports not (backdrop-filter:blur(1px)){.bubble,.own .controls,.more,.notice,.song-menu{background:var(--sf-surface-fallback,#fffae9ed)}}
+    .stack{max-height:var(--sf-available-height,calc(100vh - 48px))}.stack>.row,.stack>.more,.minimize{flex-shrink:0}
+    .friend-list{display:flex;flex-direction:column;align-items:flex-end;gap:12px;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#b9ab7744 transparent;padding:8px 8px 8px 14px;margin:-8px -8px -8px -14px;pointer-events:auto}
+    .friend-list[hidden],.minimize[hidden],.minimized-orb[hidden]{display:none!important}.friend-list .row{flex-shrink:0}
+    .minimize,.minimized-orb{color:var(--sf-surface-ink,#332d1e);background:var(--sf-surface-background,linear-gradient(135deg,#fffef5ba,#fff8de66));backdrop-filter:blur(20px) saturate(1.35);-webkit-backdrop-filter:blur(20px) saturate(1.35);box-shadow:0 4px 18px #42341416}
+    .minimize{display:grid;place-items:center;align-self:flex-end;width:28px;height:28px;margin-right:8px;padding:0;border-radius:50%;font-size:20px;line-height:1}
+    .minimized-orb{position:relative;display:grid;place-items:center;width:54px;height:54px;border:0;border-radius:50%;font-size:15px;font-weight:550;background:radial-gradient(circle at 30% 24%,#fff7,transparent 62%),var(--sf-surface-background,linear-gradient(145deg,#fffef58c,#ffe44745));box-shadow:0 5px 22px #42341420,inset 0 -3px 8px #ffe44720;transition:transform .28s cubic-bezier(.2,.9,.25,1.2)}
+    .minimized-orb:hover{transform:scale(1.06)}.minimized-orb:active{transform:scale(.94)}
+    .recommended{left:-6px;top:-3px}.covers{overflow:visible}
+    @media(prefers-contrast:more){.minimize,.minimized-orb{background:var(--sf-surface-fallback,#fffae9ed)}}
+    @supports not (backdrop-filter:blur(1px)){.minimize,.minimized-orb{background:var(--sf-surface-fallback,#fffae9ed)}}
   `;
   function element(tag, className, text, targetDocument = document) {
     const node = targetDocument.createElement(tag);
@@ -73,10 +83,16 @@
       this.root = this.host.attachShadow({ mode: 'open' });
       const style = this.el('style'); style.textContent = css;
       this.stack = this.el('div', 'stack'); this.stack.setAttribute('aria-label', '방 친구들의 음악');
+      this.minimizeButton = this.el('button', 'minimize', '−'); this.minimizeButton.type = 'button'; this.minimizeButton.setAttribute('aria-label', '오버레이 최소화'); this.minimizeButton.title = '오버레이 최소화';
+      this.friendList = this.el('div', 'friend-list'); this.friendList.setAttribute('role', 'group'); this.friendList.setAttribute('aria-label', '친구들의 음악');
+      this.friendList.addEventListener('scroll', () => this.closeSongMenu(false), { passive: true });
+      this.orb = this.el('button', 'minimized-orb', '별'); this.orb.type = 'button'; this.orb.hidden = true; this.orb.setAttribute('aria-label', '오버레이 펼치기'); this.orb.title = '오버레이 펼치기';
+      this.minimizeButton.addEventListener('click', () => this.setMinimized(true)); this.orb.addEventListener('click', () => this.setMinimized(false));
+      this.stack.append(this.minimizeButton, this.friendList);
       this.notice = this.el('div', 'notice'); this.notice.hidden = true; this.notice.setAttribute('role', 'status');
       this.reactionLayer = this.el('div', 'reaction-layer'); this.reactionLayer.setAttribute('aria-hidden', 'true');
       this.reactionQueue = []; this.reactionSeen = new Set();
-      this.root.append(style, this.stack, this.reactionLayer, this.notice);
+      this.root.append(style, this.stack, this.orb, this.reactionLayer, this.notice);
       this.doc.documentElement.append(this.host);
       this.resize = () => { this.closeSongMenu(false); this.updatePlayerClearance(); this.setState(this.state); };
       this.view.addEventListener('resize', this.resize);
@@ -104,6 +120,16 @@
     async action(type, payload = {}) {
       try { return await this.onAction(type, payload); }
       catch (error) { this.toast(error.message || '잠시 후 다시 시도해 주세요.'); }
+    }
+    async setMinimized(minimized) {
+      if (this.minimizePending) return;
+      const previous = Boolean(this.state.settings?.overlayMinimized);
+      this.minimizePending = true;
+      this.setState({ ...this.state, settings: { ...this.state.settings, overlayMinimized: minimized } });
+      (minimized ? this.orb : this.minimizeButton).focus({ preventScroll: true });
+      try { await this.onAction('minimize', { minimized }); }
+      catch (error) { this.setState({ ...this.state, settings: { ...this.state.settings, overlayMinimized: previous } }); this.toast(error.message || '표시 상태를 저장하지 못했어요.'); }
+      finally { this.minimizePending = false; }
     }
     scheduleLayout() {
       if (this.layoutFrame || this.destroyed || this.view.closed) return;
@@ -548,15 +574,17 @@
       this.host.dataset.theme = this.surfaceTheme(settings);
       if (this.controlFeedback && state.self?.playback?.state === this.controlFeedback.state) this.controlFeedback = null;
       const active = state.active !== false && settings.overlayEnabled !== false && !this.doc.fullscreenElement;
-      this.stack.hidden = !active;
-      if (!active) { this.closeSongMenu(false); this.clearReactions(); return; }
+      const minimized = Boolean(settings.overlayMinimized);
+      this.stack.hidden = !active || minimized; this.orb.hidden = !active || !minimized;
+      if (!active || minimized) { this.closeSongMenu(false); this.clearReactions(); return; }
+      this.host.style.setProperty('--sf-available-height', `${Math.max(0, this.view.innerHeight - (this.playerClearance || 0) - (this.host.dataset.surface === 'floating' ? 76 : 48))}px`);
       const before = new Map([...this.rows].map(([id, p]) => [id, p.row.getBoundingClientRect()]));
       const own = state.self && (state.self.playback?.track || state.rooms?.length || state.room) ? state.self : null;
       const candidates = (state.members || []).filter(u => u.id !== state.self?.id &&
-        (!settings.hideOfflineUsers || (state.connected && u.online)))
+        (!settings.hideOfflineUsers || (state.connected && u.online)) &&
+        (!settings.hideInactiveUsers || u.playback?.state === 'playing'))
         .sort((a, b) => (a.joinedAt - b.joinedAt) || a.id.localeCompare(b.id));
-      const height = this.host.dataset.surface === 'floating' ? Math.max(0, this.view.innerHeight - 56) : Math.min(this.view.innerHeight * .4, this.view.innerHeight - (this.playerClearance || 0) - 48);
-      const limit = Math.max(0, Math.min(5, Math.floor((height - (own ? 136 : 0) - 36) / 68)));
+      const limit = Number.isInteger(settings.maxVisibleFriends) && settings.maxVisibleFriends > 0 ? Math.min(50, settings.maxVisibleFriends) : candidates.length;
       const members = candidates.slice(0, limit).reverse();
       const keep = new Set(members.map(u => u.id)); if (own) keep.add(own.id);
       if (this.menuContext) {
@@ -596,13 +624,15 @@
         this.more.textContent = `+${candidates.length - members.length}`; this.more.title = '방 참여자 모두 보기';
       } else this.more?.remove();
       const ordered = members.map(user => this.updateRow(user, false));
-      if (own) ordered.push(this.updateRow(own, true));
-      if (candidates.length > members.length) ordered.unshift(this.more);
+      this.friendList.hidden = !ordered.length;
       const layoutKey = ordered.map(node => node.dataset.userId || 'more').join(':') + `:${this.view.innerWidth}:${this.view.innerHeight}:${this.playerClearance || 0}`;
       const layoutChanged = layoutKey !== this.layoutKey; this.layoutKey = layoutKey;
       ordered.forEach((node, index) => {
-        if (this.stack.children[index] !== node) this.stack.insertBefore(node, this.stack.children[index] || null);
+        if (this.friendList.children[index] !== node) this.friendList.insertBefore(node, this.friendList.children[index] || null);
       });
+      if (candidates.length > members.length && this.more.parentElement !== this.stack) this.stack.insertBefore(this.more, this.friendList);
+      if (own) { const row = this.updateRow(own, true); if (row.parentElement !== this.stack) this.stack.append(row); }
+      this.minimizeButton.hidden = !own && !members.length;
       if (this.songMenu && this.menuContext?.anchor) {
         const rect = this.menuContext.anchor.getBoundingClientRect(), bounds = this.songMenu.getBoundingClientRect();
         this.songMenu.style.left = `${Math.max(12, Math.min(this.view.innerWidth - bounds.width - 12, rect.right - bounds.width))}px`;
@@ -651,12 +681,13 @@
       if (type === 'profile') return request('OPEN_SETTINGS', { profile: payload.userId });
       if (type === 'settings') return request('OPEN_SETTINGS', payload);
       if (type === 'control') return request('CONTROL', payload);
+      if (type === 'minimize') return request('SET_OVERLAY_MINIMIZED', payload);
     } });
     chrome.runtime.onMessage.addListener(message => {
       if (message.type === 'OVERLAY_STATE') overlay.setState(message.data);
       if (message.type === 'REACTION_EVENTS') overlay.receiveReactions(message.events);
     });
-    const refresh = () => request('GET_OVERLAY').then(state => overlay.setState(state)).catch(() => { overlay.stack.hidden = true; });
+    const refresh = () => request('GET_OVERLAY').then(state => overlay.setState(state)).catch(() => { overlay.setState({ ...overlay.state, active: false }); });
     document.addEventListener('visibilitychange', refresh); document.addEventListener('fullscreenchange', refresh);
     refresh();
   }

@@ -149,6 +149,8 @@ async function refresh(force = false) {
   document.documentElement.dataset.theme = state.settings?.theme || 'auto';
   force = forceRefreshPending || roomChanged; forceRefreshPending = false;
   renderHeader();
+  // Finishing an earlier action must not dismiss a confirmation opened since.
+  if (!roomChanged && document.querySelector('.inline-confirmation:not([hidden])')) return;
   if (!explicitRefresh && tab === 'profile' && profileView?.form.isConnected && profileView.context === profileContext(target || state.self?.id)) {
     profileView.update(); return;
   }
@@ -560,7 +562,18 @@ function appConnectionsPane(pane) {
 function settingsPane(pane) {
   const display = card('화면 표시'); display.classList.add('flat-section', 'settings-section');
   toggle(display, '오버레이 표시', '브라우저 우하단에서 친구들의 음악을 봐요.', state.settings.overlayEnabled, value => request('UPDATE_SETTINGS', { patch: { overlayEnabled: value } }));
-  toggle(display, '오프라인 사용자 숨기기', '오프라인인 친구는 회색으로 남기지 않고 숨겨요.', state.settings.hideOfflineUsers, value => request('UPDATE_SETTINGS', { patch: { hideOfflineUsers: value } }));
+  toggle(display, '오프라인 사용자 숨기기', '서버 연결이 끊긴 친구를 숨겨요. 연결 상태 반영에는 최대 약 65초가 걸릴 수 있어요.', state.settings.hideOfflineUsers, value => request('UPDATE_SETTINGS', { patch: { hideOfflineUsers: value } }));
+  toggle(display, '재생하지 않는 사용자 숨기기', '일시정지·정지했거나 공개된 재생 정보가 없는 친구를 숨겨요. 내 재생 버튼은 계속 표시해요.', state.settings.hideInactiveUsers, value => request('UPDATE_SETTINGS', { patch: { hideInactiveUsers: value } }));
+  const countField = h('div', 'setting-field'), countLabel = h('label', 'field');
+  countLabel.append(h('span', '', '최대 표시 친구 수'));
+  const count = h('select'); count.setAttribute('aria-label', '최대 표시 친구 수');
+  for (let value = 0; value <= 50; value++) { const option = h('option', '', value ? `${value}명` : '전체 표시 (기본)'); option.value = String(value); count.append(option); }
+  count.value = String(state.settings.maxVisibleFriends || 0);
+  count.addEventListener('change', () => task(async () => {
+    try { await request('UPDATE_SETTINGS', { patch: { maxVisibleFriends: Number(count.value) } }); }
+    catch (error) { count.value = String(state.settings.maxVisibleFriends || 0); throw error; }
+  }, count));
+  countLabel.append(count); countField.append(countLabel, h('p', 'muted', '나를 제외한 친구 수예요. 전체 표시에서는 모든 친구를 스크롤해 볼 수 있어요.')); display.append(countField);
   pane.append(display);
   const floating = card('다른 앱 위에 표시');
   floating.className = 'setting-action';

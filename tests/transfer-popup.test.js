@@ -63,7 +63,14 @@ test('real toolbar popup confirms ownership transfer in the page without native 
   await api('/v1/rooms/current', friend.token, 'PATCH', { roomId: state.room.id, password: 'new-owner-secret' });
   const denied = await fetch(base + '/v1/rooms/current', { method: 'PATCH', headers: { Authorization: `Bearer ${ownToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId: state.room.id, password: '' }) });
   assert.equal(denied.status, 403); await denied.text();
-  await click('방 나가기'); await click('취소'); assert.equal((await api('/v1/state', ownToken)).room.id, state.room.id);
+  await popup.evaluate('navigator.clipboard.writeText = () => new Promise(resolve => { window.finishCopy = resolve; })');
+  await click('방 코드 복사');
+  await click('방 나가기');
+  await expect.poll(() => popup.evaluate('Boolean(document.querySelector(".room-leave .inline-confirmation:not([hidden])"))')).toBe(true);
+  await popup.evaluate('finishCopy()');
+  await expect.poll(() => popup.evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "방 코드 복사")?.disabled')).toBe(false);
+  await expect.poll(() => popup.evaluate('Boolean(document.querySelector(".room-leave .inline-confirmation:not([hidden])"))')).toBe(true);
+  await click('취소'); assert.equal((await api('/v1/state', ownToken)).room.id, state.room.id);
   await click('방 나가기'); await click('방 나가기 확인');
   await expect.poll(async () => (await api('/v1/state', ownToken)).rooms.length).toBe(0);
   assert.equal((await api('/v1/state', friend.token)).room.ownerId, friend.state.self.id);

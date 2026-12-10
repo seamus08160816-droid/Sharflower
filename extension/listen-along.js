@@ -85,14 +85,26 @@ export class ListenAlong {
         const job = this.pending; this.pending = null;
         if (this.session?.id !== job.session.id) continue;
         this.current = job; this.status = 'syncing'; this.changed();
+        let timer, aborted;
         try {
-          const result = await this.apply(job);
+          const result = await Promise.race([
+            this.apply(job),
+            new Promise((_, reject) => {
+              aborted = () => reject(new Error('동기화가 중지되었어요.'));
+              job.controller.signal.addEventListener('abort', aborted, { once: true });
+              if (job.controller.signal.aborted) aborted();
+              timer = setTimeout(() => reject(new Error('플레이어 응답이 늦어 동기화를 중지했어요. 다시 시작해 주세요.')), 15_000);
+            })
+          ]);
           if (!job.controller.signal.aborted && this.session?.id === job.session.id) {
             this.applied = job.signature; this.appliedAt = this.now(); this.positionSynced = result?.positionSynced === true; this.status = result?.waiting ? 'waiting' : 'following'; this.changed();
           }
         } catch (error) {
           if (!job.controller.signal.aborted && this.session?.id === job.session.id) this.stop(error.message || '동기화를 이어갈 수 없어요.');
-        } finally { if (this.current === job) this.current = null; }
+        } finally {
+          clearTimeout(timer); job.controller.signal.removeEventListener('abort', aborted);
+          if (this.current === job) this.current = null;
+        }
       }
     } finally { this.running = false; }
   }

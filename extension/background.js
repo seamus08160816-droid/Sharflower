@@ -190,6 +190,8 @@ async function broadcast() {
 async function acceptSnapshot(value) {
   if (!value?.self) return;
   if (value.self.id === snapshot.self?.id && (value.roomRevision || 0) < (snapshot.roomRevision || 0)) return;
+  if (value.self.id === snapshot.self?.id && (value.roomRevision || 0) === (snapshot.roomRevision || 0) &&
+    Number.isFinite(value.serverTime) && Number.isFinite(snapshot.serverTime) && value.serverTime < snapshot.serverTime) return;
   if (value.self.id === snapshot.self?.id) value.self.receivedReactionVersion = Math.max(value.self.receivedReactionVersion || 0, snapshot.self.receivedReactionVersion || 0);
   const key = reactionKey(value);
   if (reactionFeed?.key !== key) {
@@ -323,6 +325,11 @@ async function handle(message, sender) {
   await ready;
   if (message.type === 'GET_OVERLAY') {
     const active = await activeTabIds(); return { ...overlayState(), active: isVisible(sender.tab, active) };
+  }
+  if (message.type === 'SET_OVERLAY_MINIMIZED') {
+    if ((sender.tab && sender.frameId !== 0 && !trustedUI(sender)) || typeof message.minimized !== 'boolean') throw new Error('표시 상태를 변경할 수 없는 화면입니다.');
+    settings = { ...settings, overlayMinimized: message.minimized };
+    await chrome.storage.local.set({ settings }); await broadcast(); return overlayState();
   }
   if (message.type === 'START_FOLLOW' || message.type === 'STOP_FOLLOW') {
     if (sender.tab && sender.frameId !== 0 && !trustedUI(sender)) throw new Error('동기화할 수 없는 화면입니다.');
@@ -507,7 +514,8 @@ async function handle(message, sender) {
   }
   if (message.type === 'UPDATE_SETTINGS') {
     const patch = {};
-    for (const key of ['overlayEnabled', 'hideOfflineUsers', 'sharePlayback', 'shareLastActive']) if (typeof message.patch?.[key] === 'boolean') patch[key] = message.patch[key];
+    for (const key of ['overlayEnabled', 'hideOfflineUsers', 'hideInactiveUsers', 'overlayMinimized', 'sharePlayback', 'shareLastActive']) if (typeof message.patch?.[key] === 'boolean') patch[key] = message.patch[key];
+    if (Number.isInteger(message.patch?.maxVisibleFriends) && message.patch.maxVisibleFriends >= 0 && message.patch.maxVisibleFriends <= 50) patch.maxVisibleFriends = message.patch.maxVisibleFriends;
     if (['auto', 'web', 'spotify-app', 'apple-music-app', 'atelier-app'].includes(message.patch?.preferredSource)) patch.preferredSource = message.patch.preferredSource;
     if (['auto', 'light', 'dark'].includes(message.patch?.theme)) patch.theme = message.patch.theme;
     if (Object.hasOwn(SONG_TITLE_LANGUAGES, message.patch?.songTitleLanguage)) patch.songTitleLanguage = message.patch.songTitleLanguage;

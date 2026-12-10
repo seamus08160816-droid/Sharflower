@@ -26,7 +26,7 @@
         if (!already) button.click();
         do {
           const after = read();
-          const restarted = message.action === 'previous' && originalPosition > 1 && position() < originalPosition - .5;
+          const restarted = ['previous', 'next'].includes(message.action) && originalPosition > 1 && position() < originalPosition - .5;
           const changed = after.track?.sourceUrl && after.track.sourceUrl !== before.track?.sourceUrl;
           const success = message.action === 'play' ? after.state === 'playing' : message.action === 'pause' ? after.state === 'paused' : restarted || changed;
           if (success) { publish(); return { ok: true, state: after.state }; }

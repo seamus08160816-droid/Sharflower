@@ -69,6 +69,12 @@ try {
   const root = music.locator('#sharflower-root');
   const friendRow = root.locator(`[data-user-id="${friend.state.self.id}"]`);
   await expect(friendRow.locator('.avatar')).toBeVisible();
+  await expect(friendRow.locator('.recommended')).toBeVisible();
+  await expect(friendRow.locator('.recommended')).toHaveAttribute('href', album.sourceUrl);
+  await root.getByRole('button', { name: '오버레이 최소화', exact: true }).click();
+  await expect(root.locator('.minimized-orb')).toBeVisible(); await expect(root.locator('.stack')).toBeHidden();
+  await root.getByRole('button', { name: '오버레이 펼치기', exact: true }).click();
+  await expect(friendRow.locator('.recommended')).toBeVisible();
   await expect.poll(async () => (await api('/v1/state', ownToken)).self.playback?.track?.title, { timeout: 15_000 }).toBe('첫 번째 곡');
   await music.evaluate(() => {
     globalThis.cloudReactionIds = [];
@@ -86,11 +92,12 @@ try {
   assert.equal(new Set(await music.evaluate(() => cloudReactionIds)).size, 7, 'Polling and immediate acknowledgements must not duplicate effects');
   await music.keyboard.press('Escape');
   const followed = { title: 'Cloud follow test', sourceUrl: 'https://music.youtube.com/watch?v=fixture0002' };
-  await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: followed });
+  await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: followed, timing: { positionMs: 10_000, durationMs: 30_000, rate: 1 } });
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(u => u.id === friend.state.self.id)?.playback?.track?.sourceUrl, { timeout: 15_000 }).toBe(followed.sourceUrl);
   await friendRow.locator('.avatar').click();
   await root.getByRole('button', { name: '동기화', exact: true }).click();
   await expect.poll(() => music.evaluate(() => fixture.index), { timeout: 15_000 }).toBe(1);
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).following.positionSynced, { timeout: 15_000 }).toBe(true);
   await api('/v1/playback', friend.token, 'POST', { state: 'paused', track: followed });
   await expect.poll(() => music.evaluate(() => fixture.paused), { timeout: 15_000 }).toBe(true);
   await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: { ...followed, sourceUrl: 'https://music.youtube.com/watch?v=fixture0003' } });
@@ -98,6 +105,16 @@ try {
   await music.keyboard.press('Escape');
   await root.locator('.own').getByRole('button', { name: '동기화 중지', exact: true }).click();
   assert.equal((await rpc({ type: 'GET_APP' })).following.active, false);
+  await rpc({ type: 'UPDATE_SETTINGS', patch: { hideInactiveUsers: true } });
+  await api('/v1/playback', friend.token, 'POST', { state: 'paused', track: followed });
+  await expect(friendRow).toHaveCount(0);
+  await expect(root.locator('.own .controls')).toBeVisible();
+  await rpc({ type: 'UPDATE_SETTINGS', patch: { hideInactiveUsers: false, hideOfflineUsers: true } });
+  await expect(friendRow).toHaveCount(1);
+  await api('/v1/presence', friend.token, 'POST', { online: false });
+  await expect(friendRow).toHaveCount(0);
+  await rpc({ type: 'UPDATE_SETTINGS', patch: { hideOfflineUsers: false } });
+  await expect(friendRow.locator('.recommended')).toBeVisible();
   await music.close();
 
   await page.locator('.nav').getByRole('button', { name: '프로필', exact: true }).click();
@@ -136,7 +153,7 @@ try {
   await expect(dots).toHaveCount(4); assert.equal((await api('/v1/state', ownToken)).room.id, own.room.id);
   await switching.close();
   assert.deepEqual(errors, []);
-  console.log('Public HTTPS + isolated Chrome: continuous follow through polling, follow stop, thumbs-up and repeated reactions, ACK deduplication, private history, three-platform payloads, recommendations, profile autosave, reconnect, presence and multi-room checks passed.');
+  console.log('Public HTTPS + isolated Chrome: timed follow through polling, follow stop, reactions, ACK deduplication, private history, three-platform payloads, recommendation covers, glass orb, independent display filters, profile autosave, reconnect, presence and multi-room checks passed.');
 } finally {
   for (const token of [ownToken, friend?.token].filter(Boolean)) await api('/v1/me', token, 'DELETE').catch(error => console.error('Test account cleanup failed:', error.message));
   await context?.close();

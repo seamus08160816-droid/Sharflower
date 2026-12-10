@@ -155,6 +155,10 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   await ui.locator('.nav').getByRole('button', { name: '설정', exact: true }).click();
   await ui.getByRole('checkbox', { name: '오프라인 사용자 숨기기' }).check();
   assert.equal(settings.hideOfflineUsers, true);
+  await ui.getByRole('checkbox', { name: '재생하지 않는 사용자 숨기기' }).check();
+  assert.equal(settings.hideInactiveUsers, true); assert.equal(settings.hideOfflineUsers, true);
+  await ui.getByLabel('최대 표시 친구 수', { exact: true }).selectOption('3'); assert.equal(settings.maxVisibleFriends, 3);
+  await ui.getByLabel('최대 표시 친구 수', { exact: true }).selectOption('0'); assert.equal(settings.maxVisibleFriends, 0);
   await ui.screenshot({ path: 'artifacts/settings-display.png', fullPage: true });
   await ui.locator('.nav').getByRole('button', { name: '곡 추천', exact: true }).click();
   await ui.getByRole('button', { name: '추천 이력 다시 불러오기', exact: true }).waitFor();

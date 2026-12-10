@@ -19,3 +19,15 @@ test('offline hiding is separate from paused playback and never filters self con
   state.connected = false; assert.deepEqual(visibleMembers(state), []);
   state.settings.hideOfflineUsers = false; assert.equal(visibleMembers(state).length, 2);
 });
+test('inactive hiding and offline hiding are independent and apply before display limits', () => {
+  const state = { connected: true, self: { id: 'self' }, settings: { hideInactiveUsers: true }, members: [
+    { id: 'paused', online: true, joinedAt: 1, playback: { state: 'paused' } },
+    { id: 'playing', online: true, joinedAt: 2, playback: { state: 'playing' } },
+    { id: 'unknown', online: false, joinedAt: 3 }, { id: 'stopped', online: true, joinedAt: 4, playback: { state: 'stopped' } }, { id: 'self' }
+  ] };
+  assert.deepEqual(visibleMembers(state).map(member => member.id), ['playing']);
+  state.settings.hideInactiveUsers = false; state.settings.hideOfflineUsers = true;
+  assert.deepEqual(visibleMembers(state).map(member => member.id), ['paused', 'playing', 'stopped']);
+  state.settings.hideInactiveUsers = true;
+  assert.deepEqual(visibleMembers(state).map(member => member.id), ['playing']);
+});

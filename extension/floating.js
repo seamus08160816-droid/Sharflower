@@ -32,7 +32,7 @@ function update() {
   if (!isOpen || !overlay || !state) return;
   caption.textContent = state.connected ? state.room?.name || '연결됨' : '재연결 중';
   overlay.setState({ ...state, active: true, settings: { ...state.settings, overlayEnabled: true } });
-  empty.hidden = Boolean(overlay.stack.childElementCount);
+  empty.hidden = Boolean(overlay.rows.size || state.settings?.overlayMinimized);
 }
 function refresh() {
   if (refreshPending) { refreshAgain = true; return refreshPending; }
@@ -43,7 +43,7 @@ function refresh() {
   return refreshPending;
 }
 async function action(type, payload = {}) {
-  const commands = { music: 'OPEN_MUSIC', 'focus-source': 'FOCUS_MUSIC_SOURCE', 'queue-next': 'QUEUE_NEXT', 'start-follow': 'START_FOLLOW', 'stop-follow': 'STOP_FOLLOW', 'recommend-current': 'RECOMMEND_CURRENT', reaction: 'SEND_REACTION', 'switch-room': 'SWITCH_ROOM', control: 'CONTROL' };
+  const commands = { music: 'OPEN_MUSIC', 'focus-source': 'FOCUS_MUSIC_SOURCE', 'queue-next': 'QUEUE_NEXT', 'start-follow': 'START_FOLLOW', 'stop-follow': 'STOP_FOLLOW', 'recommend-current': 'RECOMMEND_CURRENT', reaction: 'SEND_REACTION', 'switch-room': 'SWITCH_ROOM', control: 'CONTROL', minimize: 'SET_OVERLAY_MINIMIZED' };
   if (commands[type]) return request(commands[type], payload);
   if (type === 'profile') return request('OPEN_SETTINGS', { profile: payload.userId });
   if (type === 'settings') return request('OPEN_SETTINGS', payload);
@@ -57,8 +57,10 @@ async function openFloating() {
   try {
     // Request directly in the click handler, before any messaging or network await.
     const friends = (state.members || []).filter(member => member.id !== state.self?.id &&
-      (!state.settings?.hideOfflineUsers || state.connected && member.online)).length;
-    const height = Math.max(200, 92 + (state.self?.playback?.track || state.rooms?.length || state.room ? 136 : 0) + Math.min(3, friends) * 68);
+      (!state.settings?.hideOfflineUsers || state.connected && member.online) &&
+      (!state.settings?.hideInactiveUsers || member.playback?.state === 'playing')).length;
+    const visible = state.settings?.maxVisibleFriends > 0 ? Math.min(friends, state.settings.maxVisibleFriends) : friends;
+    const height = Math.max(200, Math.min(screen.availHeight - 100, 128 + (state.self?.playback?.track || state.rooms?.length || state.room ? 136 : 0) + visible * 68));
     target = await documentPictureInPicture.requestWindow({ width: 420, height, preferInitialWindowPlacement: true });
     floatingWindow = target;
     const keepUsableWidth = () => {

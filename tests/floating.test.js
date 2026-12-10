@@ -80,11 +80,18 @@ test('native always-on-top window renders live room state while another tab is a
   await owner.evaluate(() => documentPictureInPicture.window.document.querySelector('#sharflower-root').shadowRoot.querySelector('button[data-action="pause"]').click());
   await expect.poll(() => music.evaluate(() => fixture.paused)).toBe(true);
   await expect.poll(() => owner.evaluate(() => documentPictureInPicture.window.document.querySelector('#sharflower-root').shadowRoot.querySelector('button[data-action="play"]')?.disabled)).toBe(false);
+  await owner.evaluate(() => documentPictureInPicture.window.document.querySelector('#sharflower-root').shadowRoot.querySelector('.minimize').click());
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).settings.overlayMinimized).toBe(true);
   await owner.bringToFront();
   await owner.getByRole('button', { name: '항상 위 창 닫기', exact: true }).click();
   await expect(owner.locator('#window-status')).toHaveText('창이 닫혀 있어요.');
   assert.equal(await owner.evaluate(() => Boolean(documentPictureInPicture.window)), false);
   await owner.getByRole('button', { name: '항상 위 창 열기', exact: true }).click();
+  await expect.poll(() => owner.evaluate(() => {
+    const doc = documentPictureInPicture.window?.document;
+    return doc && !doc.querySelector('#sharflower-root').shadowRoot.querySelector('.minimized-orb').hidden && doc.querySelector('.pip-empty').hidden;
+  })).toBe(true);
+  await owner.evaluate(() => documentPictureInPicture.window.document.querySelector('#sharflower-root').shadowRoot.querySelector('.minimized-orb').click());
   await expect.poll(rows).toEqual(['백그라운드에서 바뀐 곡', '첫 번째 곡']);
   await owner.goto(`chrome-extension://${id}/settings.html`);
   assert.equal(await owner.evaluate(() => Boolean(documentPictureInPicture.window)), false, 'closing the owning document also closes the floating window');

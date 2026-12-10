@@ -1,5 +1,6 @@
 export const DEFAULT_SETTINGS = Object.freeze({
   serverUrl: 'https://sharflower-music-rooms.lucidchant5.chatgpt.site', overlayEnabled: true, hideOfflineUsers: false,
+  hideInactiveUsers: false, maxVisibleFriends: 0, overlayMinimized: false,
   sharePlayback: true, shareLastActive: true, hiddenSites: [], theme: 'auto', songTitleLanguage: 'auto', preferredSource: 'auto'
 });
 
@@ -16,6 +17,7 @@ export function relativeTime(value, now = Date.now()) {
 
 export function visibleMembers(state) {
   return (state.members || []).filter(member => member.id !== state.self?.id &&
-    (!state.settings?.hideOfflineUsers || (state.connected && member.online)))
+    (!state.settings?.hideOfflineUsers || (state.connected && member.online)) &&
+    (!state.settings?.hideInactiveUsers || member.playback?.state === 'playing'))
     .sort((a, b) => (a.joinedAt - b.joinedAt) || a.id.localeCompare(b.id));
 }

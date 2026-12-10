@@ -2,7 +2,7 @@
   if (window.__sharflowerWebMetadata) return;
   window.__sharflowerWebMetadata = true;
   let last = '';
-  setInterval(() => {
+  const publish = (force = false) => {
     try {
       const session = navigator.mediaSession;
       const m = session?.metadata;
@@ -32,7 +32,9 @@
       value.title = String(value.title || '').slice(0, 200); value.artist = String(value.artist || '').slice(0, 200);
       value.coverUrl = String(value.coverUrl || '').slice(0, 2048);
       const encoded = JSON.stringify(value);
-      if (encoded.length <= 4096 && encoded !== last) { last = encoded; document.dispatchEvent(new CustomEvent('sharflower:web-metadata', { detail: encoded })); }
+      if (encoded.length <= 4096 && (force || encoded !== last)) { last = encoded; document.dispatchEvent(new CustomEvent('sharflower:web-metadata', { detail: encoded })); }
     } catch { /* The DOM adapter remains available when a site's player is unavailable. */ }
-  }, 800);
+  };
+  document.addEventListener('sharflower:request-web-metadata', () => publish(true));
+  setInterval(publish, 800);
 })();

@@ -142,4 +142,5 @@ export async function syncPlaybackInPage({ platform, id, state, token, timing, t
 
 export function cancelPlaybackSyncInPage(token) {
   if (window.__sharflowerFollow?.token === token) window.__sharflowerFollow = null;
+  if (window.__sharflowerFollowBusy === token) window.__sharflowerFollowBusy = null;
 }

@@ -66,7 +66,7 @@ test('Apple Music page bridge exports only track metadata and the source uses Mu
   const player = { isAuthorized: true, isPlaying: true, currentPlaybackTime: 12.5, musicUserToken: 'SHOULD_NEVER_BE_SENT', playNext() {}, nowPlayingItem: { id: '987654321', attributes: { name: 'Apple title', artistName: 'Artist', playParams: { id: '987654321' }, artwork: { url: 'https://is1-ssl.mzstatic.com/image/{w}x{h}{c}.{f}' } } } };
   const document = { documentElement: {}, querySelector: selector => selector === 'audio, video' ? { paused: true, ended: false, readyState: 4 } : null,
     addEventListener(type, listener) { events.set(type, listener); }, dispatchEvent(event) { events.get(event.type)?.(event); } };
-  const context = { location: { hostname: 'music.apple.com', pathname: '/kr/browse' }, URL, setTimeout, clearTimeout, setInterval(fn) { interval.push(fn); }, MutationObserver: class { observe() {} },
+  const context = { location: { hostname: 'music.apple.com', pathname: '/kr/browse' }, URL, Event, setTimeout, clearTimeout, setInterval(fn) { interval.push(fn); }, MutationObserver: class { observe() {} },
     document, window: { MusicKit: { getInstance: () => player } }, navigator: { mediaSession: { metadata: null, playbackState: 'none' } }, CustomEvent: class { constructor(type, { detail }) { this.type = type; this.detail = detail; } },
     chrome: { runtime: { async sendMessage(value) { reports.push(value); }, onMessage: { addListener(fn) { context.listener = fn; } } } }
   };

@@ -3,7 +3,7 @@
   globalThis.__sharflowerWebSource = true;
   const platform = location.hostname === 'open.spotify.com' ? 'spotify' : location.hostname === 'music.apple.com' ? 'apple-music' : null;
   if (!platform) return;
-  let metadata = {}, sequence = 0, timer, last = '', lastSentAt = 0, lastTiming;
+  let metadata = {}, sequence = 0, timer, last = '', lastSentAt = 0, lastTiming, readingMetadata = false;
   const first = (root, selectors, accept = Boolean) => selectors.map(selector => root?.querySelector(selector)).find(accept);
   const visible = node => Boolean(node && !node.hidden && node.getAttribute('aria-hidden') !== 'true' && (!node.getClientRects || node.getClientRects().length > 0));
   const usable = node => visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
@@ -15,11 +15,13 @@
   }
   const seconds = value => { const text = String(value || '').trim(); return /^\d{1,3}:\d{2}(?::\d{2})?$/.test(text) ? text.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) : NaN; };
   function read() {
+    readingMetadata = true;
+    try { document.dispatchEvent?.(new Event('sharflower:request-web-metadata')); } finally { readingMetadata = false; }
     const controls = buttons(); const media = document.querySelector('audio, video');
     const root = platform === 'spotify' ? first(document, ['[data-testid="now-playing-widget"]', '[data-testid="now-playing-bar"]', 'footer']) : first(document, ['.lcd', 'amp-playback-controls', '[data-testid="now-playing"]']);
     const spotifyTrack = platform === 'spotify' ? globalThis.SharflowerSpotifyTrack?.(metadata) : null;
     const link = platform === 'spotify' ? root?.querySelector('a[href*="/track/"]') : root?.querySelector('a[href*="/song/"], a[href*="?i="], a[href*="&i="]');
-    let sourceUrl = spotifyTrack?.sourceUrl || link?.href || metadata.sourceUrl || '';
+    let sourceUrl = spotifyTrack?.sourceUrl || (platform === 'apple-music' ? metadata.sourceUrl || link?.href : link?.href || metadata.sourceUrl) || '';
     let valid = false;
     try {
       const u = new URL(sourceUrl);
@@ -34,13 +36,14 @@
         }
       }
     } catch {}
-    const title = spotifyTrack?.title || link?.textContent?.trim() || metadata.title || '';
+    const title = spotifyTrack?.title || (platform === 'apple-music' ? metadata.title || link?.textContent?.trim() : link?.textContent?.trim() || metadata.title) || '';
     const artist = platform === 'spotify' ? [...(root?.querySelectorAll('a[href*="/artist/"]') || [])].map(a => a.textContent.trim()).filter(Boolean).join(', ') || metadata.artist || '' : metadata.artist || root?.querySelector('.lcd-meta__secondary')?.textContent?.trim() || '';
-    const track = valid && title ? { platform, type: 'track', title, artist, sourceUrl, coverUrl: spotifyTrack?.coverUrl || root?.querySelector('img')?.src || metadata.coverUrl || '' } : null;
+    const coverUrl = spotifyTrack?.coverUrl || (platform === 'apple-music' ? metadata.coverUrl || root?.querySelector('img')?.src : root?.querySelector('img')?.src || metadata.coverUrl) || '';
+    const track = valid && title ? { platform, type: 'track', title, artist, sourceUrl, coverUrl } : null;
     let state = metadata.state;
-    if (platform === 'apple-music' && controls.play?.classList?.contains('playback-play__pause')) state = 'playing';
+    if (platform === 'apple-music' && ['playing', 'paused', 'stopped'].includes(metadata.state)) state = metadata.state;
+    else if (platform === 'apple-music' && controls.play?.classList?.contains('playback-play__pause')) state = 'playing';
     else if (platform === 'apple-music' && controls.play?.classList?.contains('playback-play__play')) state = 'paused';
-    else if (platform === 'apple-music' && ['playing', 'paused', 'stopped'].includes(metadata.state)) state = metadata.state;
     else if (platform === 'spotify' && usable(controls.play)) {
       const label = controls.play.getAttribute('aria-label') || '';
       if (/pause|일시\s*정지|一時停止/i.test(label)) state = 'playing';
@@ -66,13 +69,13 @@
   const schedule = () => { clearTimeout(timer); timer = setTimeout(() => report(), 180); };
   document.addEventListener('sharflower:web-metadata', event => {
     try { if (typeof event.detail !== 'string' || event.detail.length > 4096) return;
-      const value = JSON.parse(event.detail); if (value && typeof value === 'object') { metadata = value; schedule(); }
+      const value = JSON.parse(event.detail); if (value && typeof value === 'object') { metadata = value; if (!readingMetadata) schedule(); }
     } catch {}
   });
   new MutationObserver(records => { if (records.some(record => !record.target.closest?.('#sharflower-root'))) schedule(); }).observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'src', 'href', 'disabled', 'aria-disabled', 'aria-hidden', 'data-uri', 'data-spotify-uri', 'data-context-item-uri'] });
   document.addEventListener('playing', schedule, true); document.addEventListener('pause', schedule, true); document.addEventListener('seeked', schedule, true); document.addEventListener('ratechange', schedule, true);
   setInterval(() => report(true), 5000); report(true);
-  const control = SharflowerSourceControls({ read, buttons, usable, position: () => Number.isFinite(metadata.position) ? metadata.position : document.querySelector('audio, video')?.currentTime || 0, report });
+  const control = SharflowerSourceControls({ read, buttons, usable, position: () => platform === 'spotify' ? seconds(document.querySelector('[data-testid=playback-position], .playback-bar__progress-time-elapsed')?.textContent) : Number.isFinite(metadata.position) ? metadata.position : document.querySelector('audio, video')?.currentTime || 0, report });
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.type === 'SOURCE_REFRESH') { report(true).catch(() => {}); respond({ ok: true }); return true; }
     if (message.type !== 'SOURCE_CONTROL') return;

@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import { createApp } from '../server/app.js';
 import { findChrome } from '../scripts/chrome.js';
+import { WebSocket } from 'ws';
 
 const spotifyCurrent = '0VjIjW4GlUZAMYd2vXMi3b', spotifyTarget = '4iV5W9uYEdYUVa79Axb7Rh';
 const spotifyFixture = `<!doctype html><meta charset="utf-8"><title>Spotify adapter fixture</title>
@@ -12,25 +13,32 @@ const spotifyFixture = `<!doctype html><meta charset="utf-8"><title>Spotify adap
 <button data-testid="control-button-playpause" aria-label="일시 정지하기">Play/pause</button><button data-testid="control-button-skip-back">Previous</button><button data-testid="control-button-skip-forward">Next</button>
 <div data-testid="tracklist-row"><a href="/track/${spotifyTarget}">Spotify friend</a><button data-testid="more-button">More</button></div>
 <div data-testid="tracklist-row"><a href="/album/${spotifyTarget}">Spotify album</a><button data-testid="more-button">More</button></div>
-<script>window.fixture={queue:['${spotifyCurrent}'],isPlaying:true,calls:[]};
+<span data-testid="playback-position">1:15</span><span data-testid="playback-duration">3:00</span>
+<script>window.fixture={queue:['${spotifyCurrent}'],id:'${spotifyCurrent}',isPlaying:true,calls:[],controls:[]};
 for(const row of document.querySelectorAll('[data-testid=tracklist-row]'))row.querySelector('button').onclick=()=>{
  document.querySelector('[role=menuitem]')?.remove();const menu=document.createElement('button');menu.setAttribute('role','menuitem');menu.dataset.testid='add-to-queue';menu.textContent='Add to queue';
  menu.onclick=()=>{fixture.calls.push(row.querySelector('a').getAttribute('href'));fixture.queue.push('${spotifyTarget}');menu.remove();const toast=document.createElement('div');toast.setAttribute('role','status');toast.textContent='Added to queue';document.body.append(toast);};document.body.append(menu);};
 document.querySelector('[data-testid=control-button-playpause]').onclick=e=>{fixture.isPlaying=!fixture.isPlaying;e.currentTarget.setAttribute('aria-label',fixture.isPlaying?'일시 정지하기':'재생하기');};
+document.querySelector('[data-testid=control-button-skip-back]').onclick=()=>{fixture.controls.push('previous');document.querySelector('[data-testid=playback-position]').textContent='0:00';};
+document.querySelector('[data-testid=control-button-skip-forward]').onclick=()=>{fixture.controls.push('next');fixture.id=fixture.id==='${spotifyCurrent}'?'${spotifyTarget}':'${spotifyCurrent}';document.querySelector('#playback-context').href='/playlist/context?uri=spotify%3Atrack%3A'+fixture.id;document.querySelector('[data-testid=context-item-info-title]').textContent='Skipped '+fixture.id;document.querySelector('[data-testid=playback-position]').textContent='0:00';};
 </script>`;
 const appleFixture = `<!doctype html><title>Apple Music adapter fixture</title><div class="lcd"><a href="/us/song/123456789">Apple current</a><img src="https://is1-ssl.mzstatic.com/image/fixture.jpg"></div><amp-playback-controls-play><button class="playback-play__play" aria-hidden="true">Play</button><button class="playback-play__pause">Pause</button></amp-playback-controls-play><div class="previous" data-testid="playback-control-item-skip"><button>Previous</button></div><div class="next" data-testid="playback-control-item-skip"><button>Next</button></div>
 <script>window.fixture={queue:['123456789'],isPlaying:true,position:20,calls:[],controls:[]};
-const player={isAuthorized:true,get isPlaying(){return fixture.isPlaying},get currentPlaybackTime(){return fixture.position},nowPlayingItem:{id:'123456789',attributes:{name:'Apple current',artistName:'Artist',playParams:{id:'123456789'}}},async playNext(value){fixture.calls.push(value);fixture.queue.splice(1,0,value.song||value.album);}};
+const player={isAuthorized:true,get isPlaying(){return fixture.isPlaying},get currentPlaybackTime(){return fixture.position},currentPlaybackDuration:180,nowPlayingItem:{id:'123456789',attributes:{name:'Apple current',artistName:'Artist',playParams:{id:'123456789'}}},async setQueue({song}){this.nowPlayingItem={id:song,attributes:{name:'Synced '+song,playParams:{id:song}}};},async play(){fixture.isPlaying=true;},async pause(){fixture.isPlaying=false;},async seekToTime(time){fixture.position=time;},async playNext(value){fixture.calls.push(value);fixture.queue.splice(1,0,value.song||value.album);}};
 document.querySelector('.previous button').onclick=()=>{fixture.controls.push('previous');fixture.position=0;};
+document.querySelector('.next button').onclick=()=>{fixture.controls.push('next');const id=String(Number(player.nowPlayingItem.id)+1);player.nowPlayingItem={id,attributes:{name:'Skipped '+id,playParams:{id}}};fixture.position=0;};
 window.MusicKit={getInstance:()=>player};for(const button of document.querySelectorAll('amp-playback-controls-play button'))button.onclick=()=>{fixture.isPlaying=!fixture.isPlaying;document.querySelector('.playback-play__play').setAttribute('aria-hidden',String(fixture.isPlaying));document.querySelector('.playback-play__pause').setAttribute('aria-hidden',String(!fixture.isPlaying));};</script>`;
 
 test('web-player adapters share platform labels and queue only within the current platform', { timeout: 60_000 }, async t => {
   const executablePath = await findChrome(); if (!executablePath) { t.skip('Chrome is required.'); return; }
   const app = createApp(); await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
-  let context;
-  t.after(async () => { await context?.close(); await app.close(); });
+  let context, friendSocket;
+  t.after(async () => { friendSocket?.terminate(); await context?.close(); await app.close(); });
   context = await chromium.launchPersistentContext('', { executablePath, headless: true, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'] });
   context.setDefaultTimeout(12_000);
+  // Simulate a background/throttled or already-running bridge: controls must
+  // request current metadata, rather than wait for its periodic timer.
+  await context.addInitScript(() => { const interval = window.setInterval; window.setInterval = (fn, ms, ...args) => [800, 1000].includes(ms) ? 0 : interval(fn, ms, ...args); });
   await context.route('https://open.spotify.com/**', route => route.fulfill({ contentType: 'text/html', body: spotifyFixture }));
   await context.route('https://music.apple.com/**', route => route.fulfill({ contentType: 'text/html', body: appleFixture }));
   await context.route(/https:\/\/[^/]*(?:scdn\.co|mzstatic\.com)\//, route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="gold"/></svg>' }));
@@ -42,6 +50,9 @@ test('web-player adapters share platform labels and queue only within the curren
   await rpc({ type: 'CONNECT', serverUrl: base, displayName: 'Multi-platform' });
   const room = await rpc({ type: 'API', path: '/v1/rooms', method: 'POST', body: { name: 'Mixed platforms', requestId: crypto.randomUUID() } });
   const friend = await api('/v1/session', null, 'POST', { displayName: 'Friend' });
+  friendSocket = new WebSocket(base.replace('http:', 'ws:') + '/realtime');
+  await new Promise((resolve, reject) => { friendSocket.once('open', resolve); friendSocket.once('error', reject); });
+  friendSocket.send(JSON.stringify({ type: 'auth', token: friend.token }));
   await api('/v1/rooms/join', friend.token, 'POST', { code: room.room.code });
   await api('/v1/me', friend.token, 'PATCH', { sharePlayback: true });
   const appleTrack = { title: 'Apple friend', type: 'track', sourceUrl: 'https://music.apple.com/us/song/987654321' };
@@ -71,6 +82,12 @@ test('web-player adapters share platform labels and queue only within the curren
   await spotify.locator('#sharflower-root .queue-next').click();
   await expect.poll(() => spotify.evaluate(() => fixture.calls.length)).toBe(2);
   assert.equal(await spotify.evaluate(() => fixture.calls.at(-1)), `/album/${spotifyTarget}`);
+  const ownSpotify = spotify.locator(`#sharflower-root [data-user-id="${room.self.id}"]`);
+  await ownSpotify.getByRole('button', { name: '이전 곡', exact: true }).click();
+  await expect(ownSpotify.getByRole('button', { name: '이전 곡', exact: true })).toHaveAttribute('aria-busy', 'false');
+  await ownSpotify.getByRole('button', { name: '다음 곡', exact: true }).click({ clickCount: 6 });
+  await expect.poll(() => spotify.evaluate(() => fixture.controls)).toEqual(['previous', ...Array(6).fill('next')]);
+  await expect(ownSpotify.getByRole('button', { name: '다음 곡', exact: true })).toHaveAttribute('aria-busy', 'false');
   await spotify.evaluate(id => {
     document.querySelector('#playback-context').href = `/playlist/context?uri=spotify%3Atrack%3A${id}`;
     document.querySelector('[data-testid=context-item-info-title]').textContent = 'Changed current';
@@ -95,5 +112,17 @@ test('web-player adapters share platform labels and queue only within the curren
   await ownApple.locator('.control').nth(1).click({ clickCount: 2 });
   await expect(ownApple.locator('.control').nth(1)).toHaveAttribute('aria-busy', 'false');
   assert.equal(await apple.evaluate(() => fixture.isPlaying), true, 'pause/play after previous remains responsive');
+  await ownApple.getByRole('button', { name: '다음 곡', exact: true }).click({ clickCount: 6 });
+  await expect.poll(() => apple.evaluate(() => fixture.controls.filter(action => action === 'next').length)).toBe(6);
+  await expect(ownApple.getByRole('button', { name: '다음 곡', exact: true })).toHaveAttribute('aria-busy', 'false');
+  await expect(ownApple.locator('.bubble')).toHaveText('Skipped 123456795');
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).controls.sync).toBe(true);
+  await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: appleTrack, timing: { positionMs: 12_000, durationMs: 180_000, rate: 1 } });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(member => member.id === friend.state.self.id)?.online).toBe(true);
+  await rpc({ type: 'START_FOLLOW', userId: friend.state.self.id, roomId: room.room.id });
+  await expect.poll(async () => (await rpc({ type: 'GET_APP' })).following.status).toBe('following');
+  assert.equal((await rpc({ type: 'GET_APP' })).following.positionSynced, true);
+  assert.ok(await apple.evaluate(() => fixture.position >= 12 && fixture.position < 16));
+  await rpc({ type: 'STOP_FOLLOW' });
 
 });

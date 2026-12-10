@@ -107,3 +107,10 @@ test('initial paused different-track result remains waiting until the friend res
   assert.equal(h.follow.view().status, 'waiting'); h.follow.update(); assert.equal(h.calls.length, 1);
   h.friend.playback.state = 'playing'; h.follow.update(); await tick(); assert.equal(h.follow.view().status, 'following');
 });
+test('an aborted unresponsive player cannot block the newest track or a restarted follow session', async () => {
+  const h = harness(job => job.track.sourceUrl.endsWith('1') ? new Promise(() => {}) : Promise.resolve({ positionSynced: true }));
+  h.follow.start('friend');
+  h.friend.playback.track.sourceUrl = 'https://music.youtube.com/watch?v=fixture0002'; h.follow.update(); await tick();
+  assert.equal(h.calls.length, 2); assert.equal(h.follow.view().status, 'following');
+  assert.equal(h.follow.view().positionSynced, true); h.follow.stop();
+});
