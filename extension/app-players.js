@@ -99,6 +99,10 @@ export class AppPlayers {
     if (source.provider !== 'spotify') throw new Error(source.provider === 'atelier' ? 'atelier 로컬 곡 동기화는 지원되지 않아요.' : 'Apple Music 앱의 곡 동기화는 지원되지 않아요.');
     return this.spotify.follow(job.track, job.state, source.documentId, job.controller.signal, job.timing);
   }
+  async search(source, job) {
+    if (source.provider !== 'spotify') throw new Error('이 앱에서는 다른 플랫폼의 곡을 찾을 수 없어요.');
+    return this.spotify.search(job.track, job.controller.signal);
+  }
   async focus(source) {
     if (source.provider === 'atelier') return this.atelier.focus(source);
     if (source.provider === 'apple-music') return this.apple.focus(source);

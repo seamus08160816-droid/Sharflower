@@ -1,22 +1,26 @@
 import { positionAt } from './playback-timing.js';
+import { canMatchPlatforms, candidateItem, matchKey, matchingDuration, rankTrackCandidates, sameRecordingVersion } from './track-matching.js';
 export class ListenAlong {
-  constructor({ getContext, apply, cancel = () => {}, persist = () => {}, onChange = () => {}, id = () => crypto.randomUUID(), now = Date.now }) {
-    Object.assign(this, { getContext, apply, cancel, persist, onChange, id, now });
+  constructor({ getContext, apply, resolveTrack = null, cancel = () => {}, persist = () => {}, onChange = () => {}, id = () => crypto.randomUUID(), now = Date.now }) {
+    Object.assign(this, { getContext, apply, resolveTrack, cancel, persist, onChange, id, now });
     this.status = 'off'; this.error = ''; this.canceling = Promise.resolve();
   }
   view() {
     return { active: Boolean(this.session), userId: this.session?.userId, displayName: this.session?.displayName,
-      roomId: this.session?.roomId, positionSynced: Boolean(this.positionSynced), status: this.status, error: this.error, errorId: this.errorId, errorAt: this.errorAt };
+      roomId: this.session?.roomId, platform: this.session?.platform, crossPlatform: Boolean(this.session?.crossPlatform),
+      match: this.selection || null, matchedTrack: this.matched?.track || null, timingReason: this.timingReason || '',
+      positionSynced: Boolean(this.positionSynced), status: this.status, error: this.error, errorId: this.errorId, errorAt: this.errorAt };
   }
   changed() { this.onChange(this.view()); }
   start(userId) {
     const context = this.getContext(), friend = context.members?.find(member => member.id === userId);
     if (!context.connected || !context.accountId || !context.roomId || !friend?.online || friend.sharePlayback === false || !friend.playback?.track || friend.id === context.accountId) throw new Error('같은 방에서 곡을 공유 중인 친구를 선택해 주세요.');
-    if (!context.source?.sync || context.source.platform !== friend.playback.track.platform) throw new Error('같은 플랫폼의 음악 플레이어를 먼저 연결해 주세요.');
+    if (!context.source?.sync || context.source.platform !== friend.playback.track.platform && !(this.resolveTrack && canMatchPlatforms(friend.playback.track.platform, context.source.platform))) throw new Error('동기화를 지원하는 음악 플레이어를 먼저 연결해 주세요.');
     if (this.session?.userId === userId && this.session.roomId === context.roomId && this.session.sourceTabId === context.source.tabId) return this.view();
     this.stop();
     this.session = { id: this.id(), userId, displayName: friend.displayName, roomId: context.roomId, server: context.server,
-      accountId: context.accountId, platform: context.source.platform, sourceTabId: context.source.tabId };
+      accountId: context.accountId, platform: context.source.platform, sourceTabId: context.source.tabId,
+      crossPlatform: context.source.platform !== friend.playback.track.platform, matches: [] };
     this.observedTiming = null; this.observedSignature = null; this.positionSynced = false; this.appliedAt = 0;
     this.applied = null; this.status = 'syncing'; this.error = ''; this.errorId = null;
     this.persist(this.session); this.changed(); this.update(); return this.view();
@@ -31,7 +35,7 @@ export class ListenAlong {
     this.canceling = Promise.resolve(this.cancel(this.current)).catch(() => {});
   }
   stop(reason = '') {
-    this.abortCurrent(); this.session = null; this.pending = null; this.applied = null; this.observedTiming = null; this.positionSynced = false; this.status = 'off';
+    this.abortCurrent(); this.session = null; this.pending = null; this.applied = null; this.selection = null; this.matched = null; this.timingReason = ''; this.observedTiming = null; this.positionSynced = false; this.status = 'off';
     this.error = reason; this.errorId = reason ? this.id() : null;
     this.errorAt = reason ? Date.now() : null;
     this.persist(null); this.changed(); return this.view();
@@ -41,23 +45,30 @@ export class ListenAlong {
     const context = this.getContext();
     if (context.server !== session.server || context.accountId !== session.accountId || context.roomId !== session.roomId) { this.stop(); return; }
     if (!context.connected || !context.source) {
-      this.abortCurrent(); this.pending = null; this.applied = null;
+      this.abortCurrent(); this.pending = null; this.applied = null; this.positionSynced = false;
       if (this.status !== 'waiting') { this.status = 'waiting'; this.changed(); }
       return;
     }
     const friend = context.members?.find(member => member.id === session.userId);
     if (!friend?.online || friend.sharePlayback === false) { this.stop('친구의 재생 정보를 볼 수 없어 동기화를 중지했어요.'); return; }
     if (!friend.playback?.track || !['playing', 'paused', 'stopped'].includes(friend.playback.state)) {
-      this.abortCurrent(); this.pending = null; this.applied = null;
+      this.abortCurrent(); this.pending = null; this.applied = null; this.positionSynced = false;
       if (this.status !== 'waiting') { this.status = 'waiting'; this.changed(); }
       return;
     }
-    if (context.source.tabId !== session.sourceTabId || context.source.platform !== session.platform || friend.playback.track.platform !== session.platform) { this.stop('음악 플랫폼이 변경되어 동기화를 중지했어요.'); return; }
+    if (context.source.tabId !== session.sourceTabId || context.source.platform !== session.platform ||
+      friend.playback.track.platform !== session.platform && !(this.resolveTrack && canMatchPlatforms(friend.playback.track.platform, session.platform))) { this.stop('동기화할 수 없는 음악 플랫폼으로 변경되었어요.'); return; }
     if (!context.source.sync) {
-      this.abortCurrent(); this.pending = null; this.applied = null;
+      this.abortCurrent(); this.pending = null; this.applied = null; this.positionSynced = false;
       if (this.status !== 'waiting') { this.status = 'waiting'; this.changed(); }
       return;
     }
+    session.crossPlatform = friend.playback.track.platform !== session.platform;
+    if (this.selection?.sourceUrl === friend.playback.track.sourceUrl && this.selection.key === matchKey(friend.playback.track, context.source)) {
+      if (this.status !== 'needs-match') { this.status = 'needs-match'; this.changed(); }
+      return;
+    }
+    if (this.selection) this.selection = null;
     const state = friend.playback.state === 'playing' ? 'playing' : 'paused';
     const signature = `${friend.playback.track.sourceUrl}:${state}`;
     const now = this.now(), incoming = friend.playback.timing;
@@ -67,15 +78,74 @@ export class ListenAlong {
     const firstTiming = target != null && previous == null;
     const seeked = target != null && previous != null && (Math.abs(target - previous) > 2000 || incoming.rate !== this.observedTiming.rate);
     this.observedTiming = target != null ? { ...incoming } : null; this.observedSignature = signature;
-    const ownPosition = context.source.track?.sourceUrl === friend.playback.track.sourceUrl && context.source.timing?.sampledAt > this.appliedAt ? positionAt(context.source.timing, context.source.state, now) : null;
+    const targetUrl = this.matched?.sourceUrl === friend.playback.track.sourceUrl ? this.matched.track.sourceUrl : friend.playback.track.sourceUrl;
+    const ownPosition = context.source.track?.sourceUrl === targetUrl && context.source.timing?.sampledAt > this.appliedAt ? positionAt(context.source.timing, context.source.state, now) : null;
     const drifted = this.positionSynced && now - this.appliedAt > 10_000 && ownPosition != null && target != null && Math.abs(ownPosition - target) > 3000;
-    const needsPosition = firstTiming || seeked || drifted;
+    const timingRecovered = Boolean(this.timingReason && target != null && context.source.track?.sourceUrl === targetUrl &&
+      Math.abs(context.source.timing?.durationMs - incoming.durationMs) <= 2000 && sameRecordingVersion(friend.playback.track, this.matched?.track));
+    const needsPosition = firstTiming || seeked || drifted || timingRecovered;
     if (this.current?.session.id === session.id && this.current.signature === signature && !this.current.controller.signal.aborted && !seeked && !firstTiming) return;
     if (!this.current && !this.pending && signature === this.applied && !needsPosition) return;
     this.abortCurrent();
     this.pending = { session: { ...session }, source: { ...context.source }, track: { ...friend.playback.track }, state, signature,
       timing: target != null ? { ...incoming } : null, operationId: this.id(), controller: new AbortController() };
     this.drain();
+  }
+  remember(key, track) {
+    this.session.matches = [...(this.session.matches || []).filter(value => value.key !== key), { key, track }].slice(-50);
+    this.persist(this.session);
+  }
+  selectMatch({ requestId, sourceUrl, useCurrent = false }) {
+    this.update();
+    const selection = this.selection, context = this.getContext();
+    if (!this.session || !selection || selection.requestId !== requestId) throw new Error('선택할 곡이 변경되었어요. 다시 확인해 주세요.');
+    let track;
+    if (useCurrent) {
+      if (!context.source?.track || context.source.track.sourceUrl !== sourceUrl) throw new Error('내 현재 곡이 변경되었어요. 다시 확인해 주세요.');
+      track = candidateItem({ ...context.source.track, durationMs: context.source.timing?.durationMs }, this.session.platform);
+    } else track = selection.candidates.find(item => item.sourceUrl === sourceUrl);
+    if (!track) throw new Error('표시된 후보에서 곡을 선택해 주세요.');
+    this.remember(selection.key, candidateItem(track, this.session.platform));
+    this.selection = null; this.applied = null; this.update(); return this.view();
+  }
+  retryMatch(requestId) {
+    this.update();
+    if (!this.selection || this.selection.requestId !== requestId) throw new Error('선택할 곡이 변경되었어요.');
+    this.selection = null; this.applied = null; this.update(); return this.view();
+  }
+  async matchJob(job) {
+    if (job.track.platform === job.session.platform) { this.matched = null; this.timingReason = ''; return job; }
+    const key = matchKey(job.track, job.source);
+    let track;
+    const saved = this.session?.matches?.find(value => value.key === key);
+    if (saved) { try { track = candidateItem(saved.track, job.session.platform); } catch {} }
+    if (!track) {
+      this.status = 'matching'; this.positionSynced = false; this.changed();
+      const found = await this.resolveTrack(job);
+      if (job.controller.signal.aborted || this.session?.id !== job.session.id) return null;
+      const result = rankTrackCandidates(job.track, job.timing, found?.candidates, job.session.platform);
+      track = result.track;
+      if (!track) {
+        this.selection = { requestId: this.id(), key, sourceUrl: job.track.sourceUrl, title: job.track.title, artist: job.track.artist,
+          targetPlatform: job.session.platform, candidates: result.candidates.map(({ score, automatic, ...item }) => item),
+          message: found?.error || (result.candidates.length ? '같은 음원인지 확인하고 선택해 주세요.' : '맞는 곡을 찾지 못했어요. 내 플레이어에서 같은 곡을 재생한 뒤 연결할 수 있어요.') };
+        this.status = 'needs-match'; this.matched = null; this.changed(); return null;
+      }
+      this.remember(key, candidateItem(track, job.session.platform));
+    }
+    this.matched = { sourceUrl: job.track.sourceUrl, track };
+    const ownDuration = job.source.track?.sourceUrl === track.sourceUrl ? job.source.timing?.durationMs : null;
+    const length = matchingDuration(job.track, job.timing), targetLength = track.durationMs || ownDuration;
+    const compatible = length && targetLength && Math.abs(length - targetLength) <= 2000 && sameRecordingVersion(job.track, track);
+    this.timingReason = compatible ? '' : '곡 버전이나 재생 길이를 확인할 수 없어 곡과 재생 상태만 맞춰요.';
+    return { ...job, originalTrack: job.track, track, timing: compatible ? job.timing : null };
+  }
+  executeJob(job) {
+    if (job.track.platform === job.session.platform) { this.matched = null; this.timingReason = ''; return this.apply(job); }
+    return this.matchJob(job).then(matched => {
+      if (!matched || job.controller.signal.aborted || this.session?.id !== job.session.id) return null;
+      return this.apply(matched);
+    });
   }
   async drain() {
     if (this.running) return;
@@ -88,15 +158,15 @@ export class ListenAlong {
         let timer, aborted;
         try {
           const result = await Promise.race([
-            this.apply(job),
+            this.executeJob(job),
             new Promise((_, reject) => {
               aborted = () => reject(new Error('동기화가 중지되었어요.'));
               job.controller.signal.addEventListener('abort', aborted, { once: true });
               if (job.controller.signal.aborted) aborted();
-              timer = setTimeout(() => reject(new Error('플레이어 응답이 늦어 동기화를 중지했어요. 다시 시작해 주세요.')), 15_000);
+              timer = setTimeout(() => reject(new Error('플레이어 응답이 늦어 동기화를 중지했어요. 다시 시작해 주세요.')), 25_000);
             })
           ]);
-          if (!job.controller.signal.aborted && this.session?.id === job.session.id) {
+          if (!job.controller.signal.aborted && this.session?.id === job.session.id && !this.selection) {
             this.applied = job.signature; this.appliedAt = this.now(); this.positionSynced = result?.positionSynced === true; this.status = result?.waiting ? 'waiting' : 'following'; this.changed();
           }
         } catch (error) {

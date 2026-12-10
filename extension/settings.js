@@ -129,6 +129,20 @@ function musicCard(item) {
   const e = h('div', 'music-card'); const copy = h('div', 'music-copy');
   copy.append(h('strong', '', item.title), h('small', '', `${item.artist || '아티스트 정보 없음'}${item.album ? ` · ${item.album}` : ''}${item.albumArtist ? ` · 앨범 아티스트: ${item.albumArtist}` : ''} · ${PLATFORM_NAMES[platformOfUrl(item.sourceUrl)] || ''} · ${item.type === 'album' ? '앨범' : '곡'}`)); e.append(artwork(item), copy); return e;
 }
+function followMatchPanel(pane, userId) {
+  const following = state.following, match = following?.userId === userId && following.status === 'needs-match' ? following.match : null;
+  if (!match) return;
+  const panel = card(`${PLATFORM_NAMES[match.targetPlatform]}에서 같은 곡 선택`); panel.classList.add('follow-match-panel');
+  panel.append(h('p', 'muted', match.message));
+  for (const item of match.candidates) {
+    const choice = button('', () => request('SELECT_FOLLOW_MATCH', { requestId: match.requestId, sourceUrl: item.sourceUrl }), 'match-choice secondary');
+    const length = item.durationMs ? `${Math.floor(item.durationMs / 60000)}:${String(Math.floor(item.durationMs / 1000) % 60).padStart(2, '0')}` : '길이 정보 없음';
+    choice.append(h('strong', '', item.title), h('small', '', `${item.artist || '아티스트 정보 없음'} · ${item.album || '앨범 정보 없음'} · ${length}`), h('small', '', item.reason)); panel.append(choice);
+  }
+  const current = state.controls?.currentTrack;
+  if (current && platformOfUrl(current.sourceUrl) === match.targetPlatform) panel.append(button(`내 현재 곡과 연결 · ${current.title}`, () => request('SELECT_FOLLOW_MATCH', { requestId: match.requestId, sourceUrl: current.sourceUrl, useCurrent: true }), 'text'));
+  panel.append(button('다시 찾기', () => request('RETRY_FOLLOW_MATCH', { requestId: match.requestId }), 'text')); pane.append(panel);
+}
 function setup() {
   app.innerHTML = '<div class="shell"><aside><div class="brand"><span class="brand-mark" aria-hidden="true">✳</span>sharflower</div><nav class="nav" aria-label="설정 메뉴"></nav></aside><main><header class="header"><h1></h1><span class="connection"></span></header><div id="pane"></div></main></div><div id="status" role="status" hidden></div>';
   for (const [key, label, symbol] of [['room', '나의 방', '◌'], ['recommend', '곡 추천', '♫'], ['profile', '프로필', '○'], ['settings', '설정', '☷']]) {
@@ -408,10 +422,13 @@ async function profilePane(pane, revision) {
   const activityText = value => value.lastActiveAt ? `최근 활동 ${relativeTime(value.lastActiveAt)}` : value.shareLastActive ? '활동 기록 없음' : '최근 활동 비공개';
   const activity = h('p', 'muted', activityText(user)); info.append(heading, activity);
   head.append(face(user), info); pane.append(head);
-  if (!own && (state.following?.active && state.following.userId === userId || state.connected && state.room && user.online && user.playback?.track && state.controls?.sync && state.controls.platform === platformOfUrl(user.playback.track.sourceUrl))) {
+  if (!own && (state.following?.active && state.following.userId === userId || state.connected && state.room && user.online && user.playback?.track && state.controls?.sync &&
+    (state.controls.platform === platformOfUrl(user.playback.track.sourceUrl) || state.controls.crossPlatformSync && ['youtube-music', 'spotify', 'apple-music'].includes(platformOfUrl(user.playback.track.sourceUrl))))) {
     const active = state.following?.active && state.following.userId === userId;
     info.append(button(active ? '동기화 중지' : '동기화', () => request(active ? 'STOP_FOLLOW' : 'START_FOLLOW', { userId, roomId: state.room.id }), 'secondary'));
+    if (!active && state.controls.platform !== platformOfUrl(user.playback?.track?.sourceUrl)) info.append(h('p', 'muted', `${PLATFORM_NAMES[state.controls.platform]}에서 같은 음원을 찾아 연결해요. 버전이 불확실하면 후보를 선택해 주세요.`));
   }
+  if (!own) followMatchPanel(pane, userId);
   let editor;
   if (own) {
     head.remove();

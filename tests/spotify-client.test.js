@@ -11,6 +11,18 @@ function client(fetch, auth = {}) {
   const spotify = new SpotifyClient({ storage, identity, fetch, now: () => 100_000 });
   return { spotify, data, identity, writes };
 }
+test('catalog matching search is bounded, authenticated only to Spotify and exports only song metadata', async () => {
+  const { spotify } = client(async (url, options) => {
+    const parsed = new URL(url); assert.equal(parsed.origin, 'https://api.spotify.com'); assert.equal(parsed.pathname, '/v1/search');
+    assert.equal(parsed.searchParams.get('limit'), '10'); assert.equal(parsed.searchParams.get('type'), 'track'); assert.ok(parsed.searchParams.get('q').length <= 250);
+    assert.equal(options.headers.Authorization, 'Bearer private-access');
+    return Response.json({ tracks: { items: [{ type: 'track', id: trackId, name: 'Song', artists: [{ name: 'Artist' }], album: { name: 'Album' }, duration_ms: 180_000, privateToken: 'DO_NOT_EXPORT' }, { type: 'episode', id: trackId }, { type: 'track', id: trackId, is_playable: false }] } });
+  }, { accessToken: 'private-access', expiresAt: 1e15 });
+  await spotify.init(); const candidates = await spotify.search({ title: 'a'.repeat(400), artist: 'Artist' });
+  assert.equal(candidates.length, 1); assert.equal(candidates[0].durationMs, 180_000); assert.equal(candidates[0].album, 'Album');
+  assert.doesNotMatch(JSON.stringify(candidates), /private-access|DO_NOT_EXPORT/);
+  await assert.rejects(spotify.api('/search?q=x', { method: 'POST' }), /허용되지/);
+});
 test('Spotify OAuth uses S256 PKCE, validates state and keeps tokens out of view', async () => {
   let verifier, challenge;
   const { spotify, identity } = client(async (url, options) => {

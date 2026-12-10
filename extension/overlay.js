@@ -51,6 +51,7 @@
     .minimized-orb{position:relative;display:grid;place-items:center;width:54px;height:54px;border:0;border-radius:50%;font-size:15px;font-weight:550;background:radial-gradient(circle at 30% 24%,#fff7,transparent 62%),var(--sf-surface-background,linear-gradient(145deg,#fffef58c,#ffe44745));box-shadow:0 5px 22px #42341420,inset 0 -3px 8px #ffe44720;transition:transform .28s cubic-bezier(.2,.9,.25,1.2)}
     .minimized-orb:hover{transform:scale(1.06)}.minimized-orb:active{transform:scale(.94)}
     .recommended{left:-6px;top:-3px}.covers{overflow:visible}
+    .follow-matches{margin-top:10px}.follow-matches[hidden]{display:none!important}.song-menu .match-choice{margin-top:6px;background:#ffe44724}.match-choice strong,.match-choice small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.match-choice small{font-size:10px;opacity:.75;margin-top:3px}.song-menu .match-current,.song-menu .match-retry{margin-top:6px;font-size:11px}
     @media(prefers-contrast:more){.minimize,.minimized-orb{background:var(--sf-surface-fallback,#fffae9ed)}}
     @supports not (backdrop-filter:blur(1px)){.minimize,.minimized-orb{background:var(--sf-surface-fallback,#fffae9ed)}}
   `;
@@ -234,7 +235,33 @@
     }
     canFollow(user) {
       return Boolean(user && user.id !== this.state.self?.id && user.online && user.playback?.track && this.state.connected && this.state.room &&
-        this.state.controls?.connected && this.state.controls.sync && this.state.controls.platform === platformOf(user.playback.track));
+        this.state.controls?.connected && this.state.controls.sync && (this.state.controls.platform === platformOf(user.playback.track) || this.state.controls.crossPlatformSync &&
+          ['youtube-music', 'spotify', 'apple-music'].includes(platformOf(user.playback.track))));
+    }
+    renderFollowMatches(user) {
+      const area = this.songMenu?.querySelector('.follow-matches'); if (!area) return;
+      const following = this.state.following, match = following?.userId === user?.id && following.status === 'needs-match' ? following.match : null;
+      const current = this.state.controls?.currentTrack;
+      const key = match ? `${match.requestId}:${current?.sourceUrl || ''}` : '';
+      if (area.dataset.key === key) return; area.dataset.key = key;
+      area.replaceChildren(); area.hidden = !match; if (!match) return;
+      area.append(this.el('p', '', `${platformName(match.targetPlatform)}에서 같은 곡 선택`), this.el('p', '', match.message));
+      const choose = (label, payload, className) => {
+        const button = this.el('button', className); button.type = 'button';
+        if (typeof label === 'string') button.textContent = label; else button.append(...label);
+        button.addEventListener('click', async () => {
+          if (this.matchPending) return; this.matchPending = true; button.disabled = true;
+          try { await this.onAction(payload.retry ? 'retry-follow-match' : 'select-follow-match', { requestId: match.requestId, ...payload }); }
+          catch (error) { this.toast(error.message || '곡을 연결하지 못했어요.'); }
+          finally { this.matchPending = false; if (button.isConnected) button.disabled = false; }
+        }); area.append(button);
+      };
+      for (const item of match.candidates) {
+        const length = item.durationMs ? `${Math.floor(item.durationMs / 60000)}:${String(Math.floor(item.durationMs / 1000) % 60).padStart(2, '0')}` : '길이 정보 없음';
+        choose([this.el('strong', '', item.title), this.el('small', '', `${item.artist || '아티스트 정보 없음'} · ${item.album || '앨범 정보 없음'} · ${length}`), this.el('small', '', item.reason)], { sourceUrl: item.sourceUrl }, 'match-choice');
+      }
+      if (current && platformOf(current) === match.targetPlatform) choose(`내 현재 곡과 연결 · ${current.title}`, { sourceUrl: current.sourceUrl, useCurrent: true }, 'match-current');
+      choose('다시 찾기', { retry: true }, 'match-retry');
     }
     updateFollowButton(user) {
       const button = this.songMenu?.querySelector('.follow-control'); if (!button) return;
@@ -243,7 +270,11 @@
       button.textContent = active ? '동기화 중지' : '동기화';
       button.setAttribute('aria-busy', String(Boolean(this.followPending)));
       const help = this.songMenu.querySelector('.follow-help');
-      if (help) help.hidden = button.hidden;
+      if (help) {
+        help.hidden = button.hidden;
+        help.textContent = this.state.controls?.platform !== platformOf(user?.playback?.track) ? '내 플레이어에서 같은 음원을 찾아 곡·재생 상태·지원하는 재생 위치를 맞춰요. 검색창을 사용할 수 있어요.' : '곡·재생 상태와 지원하는 플레이어의 재생 위치를 맞춰요. 내 재생 버튼을 누르면 해제돼요.';
+      }
+      this.renderFollowMatches(user);
     }
     showReactionMenu(userId, anchor) {
       if (this.menuContext?.anchor === anchor) { this.closeSongMenu(); return; }
@@ -283,7 +314,8 @@
         catch (error) { this.toast(error.message || '동기화할 수 없어요.'); }
         finally { this.followPending = false; this.updateFollowButton(user); }
       });
-      menu.append(options, follow, followHelp, profile); this.root.append(menu); this.updateFollowButton(user);
+      const matches = this.el('div', 'follow-matches'); matches.hidden = true;
+      menu.append(options, follow, followHelp, matches, profile); this.root.append(menu); this.updateFollowButton(user);
       const rect = anchor.getBoundingClientRect(), bounds = menu.getBoundingClientRect();
       menu.style.left = `${Math.max(12, Math.min(this.view.innerWidth - bounds.width - 12, rect.right - bounds.width))}px`;
       menu.style.top = `${Math.max(12, Math.min(this.view.innerHeight - bounds.height - 12, rect.top - bounds.height - 8))}px`;
@@ -452,7 +484,13 @@
       roomSwitcher.setAttribute('role', 'group'); roomSwitcher.setAttribute('aria-label', '방 선택');
       const footer = this.el('div', 'row-footer');
       const followStatus = this.el('button', 'follow-status'); followStatus.type = 'button'; followStatus.hidden = true;
-      followStatus.setAttribute('aria-label', '동기화 중지'); followStatus.addEventListener('click', () => this.action('stop-follow'));
+      followStatus.setAttribute('aria-label', '동기화 중지'); followStatus.addEventListener('click', () => {
+        const following = this.state.following;
+        if (following?.status === 'needs-match') {
+          if (this.rows.has(following.userId)) this.showReactionMenu(following.userId, followStatus);
+          else this.action('profile', { userId: following.userId });
+        } else this.action('stop-follow');
+      });
       footer.append(roomSwitcher, followStatus);
       row.append(covers, bubble, avatar, controls, footer);
       const parts = { row, covers, main, rec, bubble, avatar, initial, photo, controls, roomSwitcher, footer, followStatus };
@@ -543,8 +581,10 @@
       p.followStatus.hidden = !own || !this.state.following?.active;
       if (own && this.state.following?.active) {
         const following = this.state.following;
-        p.followStatus.textContent = `${following.displayName} · ${following.status === 'waiting' ? '재생 대기' : '동기화 중'}`;
-        p.followStatus.title = `${following.displayName} 동기화 중지 · ${following.positionSynced ? '재생 위치 맞춤' : '재생 위치 정보가 없거나 위치 맞춤을 지원하지 않아 곡과 재생 상태만 동기화해요.'}`;
+        const status = ({ waiting: '재생 대기', matching: '곡 찾는 중', 'needs-match': '곡 선택' })[following.status] || '동기화 중';
+        p.followStatus.textContent = `${following.displayName} · ${status}`;
+        p.followStatus.setAttribute('aria-label', following.status === 'needs-match' ? '동기화 곡 선택' : '동기화 중지');
+        p.followStatus.title = `${following.displayName} · ${status} · ${following.positionSynced ? '재생 위치 맞춤' : following.timingReason || '재생 위치 정보가 없거나 위치 맞춤을 지원하지 않아 곡과 재생 상태만 동기화해요.'}`;
       }
       if (own) {
         const capabilities = this.state.controls || {};
@@ -677,6 +717,8 @@
       if (type === 'recommend-current') return request('RECOMMEND_CURRENT', payload);
       if (type === 'start-follow') return request('START_FOLLOW', payload);
       if (type === 'stop-follow') return request('STOP_FOLLOW', payload);
+      if (type === 'select-follow-match') return request('SELECT_FOLLOW_MATCH', payload);
+      if (type === 'retry-follow-match') return request('RETRY_FOLLOW_MATCH', payload);
       if (type === 'switch-room') return request('SWITCH_ROOM', payload);
       if (type === 'profile') return request('OPEN_SETTINGS', { profile: payload.userId });
       if (type === 'settings') return request('OPEN_SETTINGS', payload);

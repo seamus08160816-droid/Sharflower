@@ -4,6 +4,8 @@ import { createSongTitles } from './song-titles.js';
 import { AppPlayers } from './app-players.js';
 import { ControlQueue } from './control-queue.js';
 import { ListenAlong } from './listen-along.js';
+import { canMatchPlatforms } from './track-matching.js';
+import { searchTracksInPage } from './search-tracks.js';
 import { syncPlaybackInPage, cancelPlaybackSyncInPage } from './sync-playback.js';
 import { queueNextInPage } from './queue-next.js';
 import { queueAppleMusicInPage, queueSpotifyInPage } from './web-queue.js';
@@ -41,6 +43,7 @@ const listenAlong = new ListenAlong({
       source: source && { ...source, tabId: representativeId, sync: source.capabilities.sync } };
   },
   apply: applyFollowPlayback,
+  resolveTrack: findFollowTrack,
   cancel: cancelFollowPlayback,
   persist(value) { followPersistence = followPersistence.catch(() => {}).then(() => chrome.storage.local.set({ listenAlong: value })); },
   onChange() { broadcast().catch(() => {}); }
@@ -49,6 +52,25 @@ async function cancelFollowPlayback(job) {
   if (!job?.source || job.source.kind === 'app') return;
   await chrome.scripting.executeScript({ target: { tabId: job.source.tabId, ...(job.source.documentId ? { documentIds: [job.source.documentId] } : { frameIds: [0] }) },
     world: 'MAIN', func: cancelPlaybackSyncInPage, args: [job.operationId] }).catch(() => {});
+}
+async function findFollowTrack(job) {
+  await listenAlong.canceling;
+  if (job.controller.signal.aborted) return { candidates: [] };
+  const source = sources.get(job.source.tabId);
+  if (!source || source.documentId !== job.source.documentId) throw new Error('음악 플레이어 연결이 변경되었어요. 다시 동기화해 주세요.');
+  if (source.kind === 'app') return { candidates: await appPlayers.search(source, job) };
+  const tab = await chrome.tabs.get(job.source.tabId).catch(() => null);
+  if (job.controller.signal.aborted) return { candidates: [] };
+  if (platformOfUrl(tab?.url) !== job.session.platform) throw new Error('곡을 찾을 음악 탭을 다시 확인해 주세요.');
+  let timer;
+  try {
+    const result = await Promise.race([
+      chrome.scripting.executeScript({ target: { tabId: job.source.tabId, ...(job.source.documentId ? { documentIds: [job.source.documentId] } : { frameIds: [0] }) }, world: 'MAIN',
+        func: searchTracksInPage, args: [{ platform: job.session.platform, title: job.track.title, artist: job.track.artist || '', token: job.operationId }] }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('곡 검색 응답이 늦어요. 다시 동기화해 주세요.')), 9000); })
+    ]);
+    return result?.[0]?.result || { candidates: [], error: '음악 플레이어의 검색에 연결할 수 없어요.' };
+  } finally { clearTimeout(timer); }
 }
 async function applyFollowPlayback(job) {
   await listenAlong.canceling;
@@ -67,7 +89,7 @@ async function applyFollowPlayback(job) {
   try {
     const result = await Promise.race([
       chrome.scripting.executeScript({ target: { tabId: job.source.tabId, ...(job.source.documentId ? { documentIds: [job.source.documentId] } : { frameIds: [0] }) }, world: 'MAIN',
-        func: syncPlaybackInPage, args: [{ platform: link.platform, id: link.id, state: job.state, timing: job.timing, token: job.operationId, title: job.track.title, artist: job.track.artist }] }),
+        func: syncPlaybackInPage, args: [{ platform: link.platform, id: link.id, state: job.state, timing: job.timing, crossPlatform: Boolean(job.originalTrack), token: job.operationId, title: job.track.title, artist: job.track.artist }] }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('플레이어 응답이 늦어 동기화를 중지했어요.')), 12_000); })
     ]);
     if (job.controller.signal.aborted) return;
@@ -168,8 +190,8 @@ function overlayState() {
   const self = snapshot.self ? { ...snapshot.self, online: true,
     playback: { track: songTitles.get(lastOwnTrack?.platform === 'atelier' && source?.provider !== 'atelier' ? null : lastOwnTrack, settings.songTitleLanguage), state: source?.state === 'playing' ? 'playing' : 'paused' } } : null;
   return { ...snapshot, self, connected, settings, following: listenAlong.view(),
-    controls: { kind: source?.kind || 'web', queueReason: source?.queueReason || '', queueAlbums: source?.provider !== 'spotify', sourceId: source ? source.publicId || `${representativeId}:${source.documentId || source.platform}` : null, connected: Boolean(source), sync: Boolean(source?.capabilities?.sync), platform: source?.platform || platformOfUrl(source?.track?.sourceUrl), queue: Boolean(source?.track && source?.capabilities?.queue), play: Boolean(source?.capabilities?.play),
-      previous: Boolean(source?.capabilities?.previous), next: Boolean(source?.capabilities?.next) } };
+    controls: { kind: source?.kind || 'web', queueReason: source?.queueReason || '', queueAlbums: source?.provider !== 'spotify', sourceId: source ? source.publicId || `${representativeId}:${source.documentId || source.platform}` : null, connected: Boolean(source), sync: Boolean(source?.capabilities?.sync), crossPlatformSync: Boolean(source?.capabilities?.sync && canMatchPlatforms(source?.platform, source?.platform)), platform: source?.platform || platformOfUrl(source?.track?.sourceUrl), queue: Boolean(source?.track && source?.capabilities?.queue), play: Boolean(source?.capabilities?.play),
+      previous: Boolean(source?.capabilities?.previous), next: Boolean(source?.capabilities?.next), currentTrack: songTitles.get(source?.track || null, settings.songTitleLanguage) } };
 }
 async function activeTabIds() {
   return new Set((await chrome.tabs.query({ active: true })).map(tab => tab.id));
@@ -330,6 +352,12 @@ async function handle(message, sender) {
     if ((sender.tab && sender.frameId !== 0 && !trustedUI(sender)) || typeof message.minimized !== 'boolean') throw new Error('표시 상태를 변경할 수 없는 화면입니다.');
     settings = { ...settings, overlayMinimized: message.minimized };
     await chrome.storage.local.set({ settings }); await broadcast(); return overlayState();
+  }
+  if (message.type === 'SELECT_FOLLOW_MATCH' || message.type === 'RETRY_FOLLOW_MATCH') {
+    if (sender.tab && sender.frameId !== 0 && !trustedUI(sender)) throw new Error('곡을 선택할 수 없는 화면입니다.');
+    if (message.type === 'SELECT_FOLLOW_MATCH') listenAlong.selectMatch({ requestId: message.requestId, sourceUrl: message.sourceUrl, useCurrent: message.useCurrent === true });
+    else listenAlong.retryMatch(message.requestId);
+    return overlayState();
   }
   if (message.type === 'START_FOLLOW' || message.type === 'STOP_FOLLOW') {
     if (sender.tab && sender.frameId !== 0 && !trustedUI(sender)) throw new Error('동기화할 수 없는 화면입니다.');

@@ -78,7 +78,7 @@ export class SpotifyClient {
     this.refreshing = pending; return pending.promise;
   }
   async api(path, { method = 'GET', body, signal } = {}, retry = true) {
-    if (!path.startsWith('/me/player')) throw new Error('허용되지 않은 Spotify 요청입니다.');
+    if (!path.startsWith('/me/player') && !(method === 'GET' && /^\/search\?/.test(path))) throw new Error('허용되지 않은 Spotify 요청입니다.');
     if (this.cooldown > this.now()) throw new Error('Spotify 요청이 많아요. 잠시 후 다시 시도해 주세요.');
     const epoch = this.epoch, accessToken = await this.access();
     if (epoch !== this.epoch || signal?.aborted) throw canceled();
@@ -116,6 +116,15 @@ export class SpotifyClient {
     const device = this.playback?.device;
     if (signal?.aborted || !expected || device?.id !== expected || device.is_private_session || device.is_restricted) throw new Error('Spotify 재생 기기가 변경되었거나 제어할 수 없어요. 다시 선택해 주세요.');
     return `device_id=${encodeURIComponent(device.id)}`;
+  }
+  async search(track, signal) {
+    const query = new URLSearchParams({ q: `${String(track.title || '').slice(0, 200)} ${String(track.artist || '').slice(0, 200)}`.trim().slice(0, 250), type: 'track', limit: '10' });
+    const response = await this.api(`/search?${query}`, { signal });
+    return (response?.tracks?.items || []).slice(0, 10).flatMap(item => {
+      if (item?.type !== 'track' || item.is_local || item.is_playable === false || !/^[A-Za-z0-9]{22}$/.test(item.id || '')) return [];
+      try { return [{ ...musicItem({ type: 'track', title: item.name, artist: (item.artists || []).map(artist => artist.name).join(', '), sourceUrl: `https://open.spotify.com/track/${item.id}`, coverUrl: item.album?.images?.[0]?.url }), album: String(item.album?.name || '').slice(0, 200), durationMs: item.duration_ms }]; }
+      catch { return []; }
+    });
   }
   async control(action, expected, signal) {
     const query = await this.device(expected, signal);

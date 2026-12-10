@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
 import { findChrome } from '../scripts/chrome.js';
 import { syncPlaybackInPage, cancelPlaybackSyncInPage } from '../extension/sync-playback.js';
+import { searchTracksInPage } from '../extension/search-tracks.js';
 
 test('listen-along player adapters: confirmed native operations and cancellation', { timeout: 40_000 }, async t => {
   const executablePath = await findChrome();
@@ -150,5 +151,17 @@ test('listen-along player adapters: confirmed native operations and cancellation
     assert.equal((await page.evaluate(syncPlaybackInPage, args('spotify', '../bad'))).ok, false);
     await page.evaluate(() => { window.__sharflowerWebQueueBusy = true; });
     assert.equal((await page.evaluate(syncPlaybackInPage, args('spotify', '0000000000000000000002'))).ok, false);
+  });
+  await t.test('catalog search cancellation restores its query, preserves later user edits and never controls playback', async () => {
+    await setupSpotify(); await page.evaluate(`window.testTrackSearch = ${searchTracksInPage.toString()}`);
+    const search = async token => page.evaluate(input => { window.lookupResult = testTrackSearch(input); }, { platform: 'spotify', title: 'Target', artist: 'Artist', token });
+    await search('lookup-cancel-001'); await expect(page.locator('input')).toHaveValue('Target Artist');
+    await page.evaluate(cancelPlaybackSyncInPage, 'lookup-cancel-001');
+    assert.equal((await page.evaluate(() => lookupResult)).candidates.length, 0); await expect(page.locator('input')).toHaveValue('original search');
+    assert.equal(await page.evaluate(() => window.__sharflowerTrackSearch), null);
+    await search('lookup-cancel-002'); await expect(page.locator('input')).toHaveValue('Target Artist');
+    await page.locator('input').fill('my own search');
+    assert.match((await page.evaluate(() => lookupResult)).error, /검색어/); await expect(page.locator('input')).toHaveValue('my own search');
+    assert.deepEqual(await page.evaluate(() => native.calls), []);
   });
 });

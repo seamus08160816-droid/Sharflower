@@ -99,7 +99,8 @@ test('native extension: profile follow, continuous changes, stop/manual override
   await publish('S', 'playing', 'https://open.spotify.com/track/0000000000000000000001');
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(member => member.id === friend.state.self.id).playback.track.platform).toBe('spotify');
   await other.locator('.avatar').click();
-  await expect(root.getByRole('button', { name: '동기화', exact: true })).toHaveCount(0);
-  assert.equal((await raw({ type: 'START_FOLLOW', userId: friend.state.self.id, roomId: initial.room.id })).ok, false);
+  await expect(root.getByRole('button', { name: '동기화', exact: true })).toBeVisible();
+  assert.equal((await raw({ type: 'START_FOLLOW', userId: friend.state.self.id, roomId: initial.room.id })).ok, true);
+  await rpc({ type: 'STOP_FOLLOW' });
   assert.deepEqual(errors, []);
 });

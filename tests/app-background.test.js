@@ -4,18 +4,19 @@ import assert from 'node:assert/strict';
 test('worker routes app controls and queue without tab APIs; preferences and room identity survive disconnect', async t => {
   const stored = { settings: { sharePlayback: false }, spotifyAuth: { clientId: 'a'.repeat(32), accessToken: 'private-access', refreshToken: 'private-refresh', expiresAt: 1e15 },
     credentials: { 'https://sharflower-music-rooms.lucidchant5.chatgpt.site': 'room-token' }, snapshot: { self: { id: 'self', sharePlayback: false }, room: { id: 'room' }, members: [], rooms: [{ id: 'room' }] } };
-  const listeners = [], events = () => ({ addListener() {} }); let tabGets = 0; const writes = [];
+  const listeners = [], events = () => ({ addListener() {} }); let tabGets = 0, socket; const writes = [];
   const previousChrome = globalThis.chrome, previousSocket = globalThis.WebSocket;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (String(url).startsWith('https://api.spotify.com/')) {
       assert.equal(options.headers.Authorization, 'Bearer private-access');
+      if (new URL(url).pathname === '/v1/search') return Response.json({ tracks: { items: [{ id: '0000000000000000000002', type: 'track', name: 'Cross song', artists: [{ name: 'Artist' }], duration_ms: 180_000 }] } });
       if (options.method !== 'GET') { writes.push({ url, options }); return new Response(null, { status: 204 }); }
       return Response.json({ device: { id: 'mac', name: 'Mac' }, is_playing: true,
         item: { id: '0VjIjW4GlUZAMYd2vXMi3b', type: 'track', name: 'Native app song', artists: [{ name: 'Artist' }] } });
     }
     return Response.json(stored.snapshot);
   });
-  globalThis.WebSocket = class { static OPEN = 1; static CONNECTING = 0; readyState = 0; close() {} };
+  globalThis.WebSocket = class { static OPEN = 1; static CONNECTING = 0; readyState = 0; constructor() { socket = this; } close() {} };
   globalThis.chrome = {
     runtime: { id: 'abcdefghijklmnopabcdefghijklmnop', getURL: path => `chrome-extension://abcdefghijklmnopabcdefghijklmnop/${path}`,
       async sendMessage() {}, onMessage: { addListener(fn) { listeners.push(fn); } }, onStartup: events(), onInstalled: events() },
@@ -36,6 +37,18 @@ test('worker routes app controls and queue without tab APIs; preferences and roo
   assert.equal((await send({ type: 'SPOTIFY_DISCONNECT' }, { url: 'https://music.youtube.com/', tab: { id: 1 }, frameId: 0 })).ok, false, 'content scripts cannot access account settings');
   await rpc({ type: 'CONTROL', action: 'pause' }); await rpc({ type: 'QUEUE_NEXT', itemType: 'track', url: 'https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b' });
   assert.equal(tabGets, 0); assert.equal(writes.length, 2);
+  const now = Date.now();
+  const next = structuredClone(stored.snapshot); next.serverTime = now;
+  next.members = [{ id: 'friend', displayName: 'Friend', online: true, sharePlayback: true, playback: { state: 'playing', receivedAt: now,
+    track: { title: 'Cross song', artist: 'Artist', sourceUrl: 'https://music.youtube.com/watch?v=fixture0001' }, timing: { positionMs: 10_000, durationMs: 180_000, rate: 1 } } }];
+  socket.onmessage({ data: JSON.stringify({ type: 'snapshot', data: next }) });
+  await rpc({ type: 'START_FOLLOW', userId: 'friend', roomId: 'room' });
+  for (let n = 0; n < 50 && (await rpc({ type: 'GET_APP' })).following.status !== 'following'; n++) await new Promise(resolve => setTimeout(resolve, 2));
+  state = await rpc({ type: 'GET_APP' });
+  assert.equal(state.following.status, 'following'); assert.equal(state.following.matchedTrack.platform, 'spotify'); assert.equal(state.following.positionSynced, true);
+  assert.deepEqual(JSON.parse(writes.at(-1).options.body).uris, ['spotify:track:0000000000000000000002']);
+  assert.equal(tabGets, 0, 'cross-platform matching for Spotify Connect uses its account API instead of tab APIs');
+  assert.doesNotMatch(JSON.stringify(state), /private-access|private-refresh|room-token/); await rpc({ type: 'STOP_FOLLOW' });
   await rpc({ type: 'UPDATE_SETTINGS', patch: { preferredSource: 'web' } }); assert.equal((await rpc({ type: 'GET_APP' })).controls.connected, false);
   await rpc({ type: 'UPDATE_SETTINGS', patch: { preferredSource: 'spotify-app' } }); assert.equal((await rpc({ type: 'GET_APP' })).controls.connected, true);
   await rpc({ type: 'SPOTIFY_DISCONNECT' }); state = await rpc({ type: 'GET_APP' });

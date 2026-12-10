@@ -1,5 +1,5 @@
 // Serialized into the existing player's MAIN world. No service credentials are read.
-export async function syncPlaybackInPage({ platform, id, state, token, timing, title = '', artist = '' }) {
+export async function syncPlaybackInPage({ platform, id, state, token, timing, crossPlatform = false, title = '', artist = '' }) {
   const hosts = { 'youtube-music': 'music.youtube.com', spotify: 'open.spotify.com', 'apple-music': 'music.apple.com' };
   const validId = platform === 'youtube-music' ? /^[\w-]{11}$/ : platform === 'spotify' ? /^[A-Za-z0-9]{22}$/ : /^\d{1,20}$/;
   if (location.protocol !== 'https:' || location.hostname !== hosts[platform] || !validId.test(id) || !['playing', 'paused'].includes(state) || !/^[\w:-]{8,160}$/.test(token || '')) return { ok: false, error: '동기화할 음악과 플랫폼을 확인해 주세요.' };
@@ -25,6 +25,7 @@ export async function syncPlaybackInPage({ platform, id, state, token, timing, t
   };
   const align = async ({ read, seek, duration, rate }) => {
     if (!hasTiming || !seek || !Number.isFinite(read())) return { positionSynced: false };
+    if (crossPlatform && (!Number.isFinite(duration?.()) || Math.abs(duration() * 1000 - timing.durationMs) > 2000)) return { positionSynced: false };
     check(); if (rate) await rate(timing.rate); check();
     await seek(desired(duration?.())); check();
     await wait(() => Number.isFinite(read()) && Math.abs(read() - desired(duration?.())) <= 1.5);
@@ -143,4 +144,5 @@ export async function syncPlaybackInPage({ platform, id, state, token, timing, t
 export function cancelPlaybackSyncInPage(token) {
   if (window.__sharflowerFollow?.token === token) window.__sharflowerFollow = null;
   if (window.__sharflowerFollowBusy === token) window.__sharflowerFollowBusy = null;
+  if (window.__sharflowerTrackSearch?.token === token) window.__sharflowerTrackSearch.cancel?.();
 }

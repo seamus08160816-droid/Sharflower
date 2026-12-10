@@ -43,7 +43,7 @@ function refresh() {
   return refreshPending;
 }
 async function action(type, payload = {}) {
-  const commands = { music: 'OPEN_MUSIC', 'focus-source': 'FOCUS_MUSIC_SOURCE', 'queue-next': 'QUEUE_NEXT', 'start-follow': 'START_FOLLOW', 'stop-follow': 'STOP_FOLLOW', 'recommend-current': 'RECOMMEND_CURRENT', reaction: 'SEND_REACTION', 'switch-room': 'SWITCH_ROOM', control: 'CONTROL', minimize: 'SET_OVERLAY_MINIMIZED' };
+  const commands = { music: 'OPEN_MUSIC', 'focus-source': 'FOCUS_MUSIC_SOURCE', 'queue-next': 'QUEUE_NEXT', 'start-follow': 'START_FOLLOW', 'stop-follow': 'STOP_FOLLOW', 'select-follow-match': 'SELECT_FOLLOW_MATCH', 'retry-follow-match': 'RETRY_FOLLOW_MATCH', 'recommend-current': 'RECOMMEND_CURRENT', reaction: 'SEND_REACTION', 'switch-room': 'SWITCH_ROOM', control: 'CONTROL', minimize: 'SET_OVERLAY_MINIMIZED' };
   if (commands[type]) return request(commands[type], payload);
   if (type === 'profile') return request('OPEN_SETTINGS', { profile: payload.userId });
   if (type === 'settings') return request('OPEN_SETTINGS', payload);
