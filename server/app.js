@@ -143,6 +143,7 @@ export function createApp({ database = ':memory:', extensionIds = [], clock = Da
   const assets = new Map([
     ['/', ['preview/index.html', 'text/html']], ['/preview', ['preview/index.html', 'text/html']],
     ['/preview.js', ['preview/preview.js', 'text/javascript']], ['/preview.css', ['preview/preview.css', 'text/css']],
+    ['/i18n.js', ['extension/i18n.js', 'text/javascript']],
     ['/overlay.js', ['extension/overlay.js', 'text/javascript']]
   ]);
   const server = http.createServer(async (req, res) => {

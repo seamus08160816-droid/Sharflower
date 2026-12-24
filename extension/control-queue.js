@@ -4,6 +4,15 @@ export class ControlQueue {
     this.capacity = capacity; this.maxAge = maxAge; this.timeout = timeout; this.now = now;
     this.items = []; this.running = false;
   }
+  // Skip commands must start immediately or be dropped. Only play/pause may wait.
+  skip(key, execute) {
+    const now = this.now();
+    if (this.running || (this.lastSkip?.key === key && now - this.lastSkip.at < 800)) {
+      return Promise.reject(new Error('잠시 후 다시 눌러 주세요.'));
+    }
+    this.lastSkip = { key, at: now };
+    return this.enqueue(key, execute);
+  }
   enqueue(key, execute) {
     if (this.items.length + Number(this.running) >= this.capacity) return Promise.reject(new Error('입력이 많아요. 잠시 후 다시 눌러 주세요.'));
     return new Promise((resolve, reject) => {

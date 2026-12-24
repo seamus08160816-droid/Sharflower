@@ -92,3 +92,72 @@ test('an unresolved choice becomes available again after transport or player rec
   h.context.source.sync = false; h.follow.update(); assert.equal(h.follow.view().status, 'waiting');
   h.context.source.sync = true; h.follow.update(); assert.equal(h.follow.view().status, 'needs-match'); assert.equal(h.lookups.length, 1); h.follow.stop();
 });
+
+test('late duration re-ranks the original search and follows without a manual choice', async () => {
+  const h = setup(); h.friend.playback.timing = null;
+  h.follow.start('friend'); await tick();
+  const choice = h.follow.view().match; assert.equal(choice.candidates.length, 1);
+  h.friend.playback.timing = { ...timing }; h.follow.update(); await tick();
+  assert.equal(h.follow.view().status, 'following'); assert.equal(h.lookups.length, 1);
+  assert.equal(h.calls[0].timing.positionMs, 10000);
+  assert.throws(() => h.follow.selectMatch({ requestId: choice.requestId, sourceUrl: apple().sourceUrl }));
+  h.follow.stop();
+});
+
+test('empty lookup retries once with title only and re-searches on a corrected shared title', async () => {
+  const h = setup(async job => job.query.title === 'A Song' ? { candidates: [apple()] } : { candidates: [] });
+  h.friend.playback.track.title = 'Other (Official Audio)'; h.friend.playback.track.artist = 'Artist - Topic';
+  h.follow.start('friend'); await tick();
+  assert.deepEqual(h.lookups[0].query, { title: 'Other', artist: 'Artist' });
+  for (let i = 0; i < 10; i++) { h.advance(1000); h.follow.update(); await tick(); }
+  assert.equal(h.lookups.length, 2); assert.deepEqual(h.lookups[1].query, { title: 'Other', artist: '' });
+  h.friend.playback.track.title = 'A Song'; h.follow.update(); await tick();
+  assert.equal(h.calls.length, 1); assert.equal(h.follow.view().status, 'following');
+  h.follow.stop();
+});
+
+test('retry recovers transient catalog failure and respects an edited search field', async () => {
+  for (const retryable of [true, false]) {
+    const h = setup(async job => job.broad ? { candidates: [apple()] } : { candidates: [], retryable, error: 'lookup failed' });
+    h.follow.start('friend'); await tick(); h.advance(5000); h.follow.update(); await tick();
+    assert.equal(h.calls.length, retryable ? 1 : 0);
+    assert.equal(h.lookups.length, retryable ? 2 : 1); h.follow.stop();
+  }
+});
+
+test('translated labels remain available for manual confirmation but never trigger play by length alone', () => {
+  const source = { ...original, title: '밤편지', artist: '아이유' };
+  const candidate = apple('1', { title: 'Through the Night', artist: 'IU' });
+  const result = rankTrackCandidates(source, timing, [candidate, apple('2', { durationMs: 210000 })], 'apple-music');
+  assert.equal(result.candidates.length, 1); assert.equal(result.track, null);
+  assert.match(result.candidates[0].reason, /곡명/);
+  assert.equal(rankTrackCandidates({ ...source, title: '밤편지 (Through the Night)' }, null, [candidate], 'apple-music').candidates.length, 1);
+});
+
+test('a divergent player is corrected using the mapped ID, bounded on persistent failure', async () => {
+  const h = setup(); h.follow.start('friend'); await tick();
+  for (let i = 1; i <= 3; i++) {
+    h.advance(5000); h.context.source.reportedAt = 100000 + i * 5000; h.follow.update(); await tick();
+  }
+  assert.equal(h.calls.length, 3); assert.equal(h.lookups.length, 1);
+  assert.ok(h.calls.every(call => call.track.sourceUrl === apple().sourceUrl));
+  assert.equal(h.follow.view().active, false); assert.match(h.follow.view().error, /재생하지 못/);
+});
+
+test('unconfirmed seek retries after a new sample, never loops on unsupported seeking or version mismatch', async () => {
+  for (const mode of ['recover', 'unsupported', 'mismatch']) {
+    const h = setup(); let tries = 0;
+    h.follow.apply = async () => ({ positionSynced: ++tries > 1 && mode === 'recover' });
+    h.follow.start('friend'); await tick();
+    h.context.source.track = { ...apple(), platform: 'apple-music' };
+    for (let i = 1; i <= 5; i++) {
+      h.advance(5000); h.context.source.timing = { ...timing, sampledAt: 100000 + i * 5000,
+        positionMs: 10000 + i * 5000, durationMs: mode === 'mismatch' ? 240000 : 180000 };
+      h.follow.update(); await tick();
+    }
+    assert.equal(tries, mode === 'unsupported' ? 3 : 2);
+    assert.equal(h.follow.view().positionSynced, mode === 'recover');
+    if (mode === 'mismatch') assert.ok(h.follow.view().timingReason);
+    h.follow.stop();
+  }
+});

@@ -1,4 +1,4 @@
-# Sharflower Mac Apple Music 보조 프로그램 0.8.0
+# Sharflower Mac Apple Music 보조 프로그램 0.9.0
 
 macOS 14 이상, Apple Silicon 및 Intel Mac, Google Chrome을 지원합니다. Node.js는 필요하지 않습니다. iPhone·iPad와 Windows의 Apple Music 앱은 지원하지 않습니다.
 
@@ -14,7 +14,8 @@ macOS 14 이상, Apple Silicon 및 Intel Mac, Google Chrome을 지원합니다. 
 ## 지원 범위
 
 - 재생 곡 정보 공유, 이전/재생/일시정지/다음, 음악 앱 앞으로 가져오기.
-- 곡명·아티스트로 Apple iTunes Search API를 조회합니다. 곡명·아티스트·앨범·재생 길이가 정확히 맞는 단일 결과만 공유합니다. 로컬 파일이나 카탈로그에서 찾지 못한 곡은 기본 제어만 가능하며 잘못된 링크를 공유하지 않습니다.
+- 곡명·아티스트로 Apple iTunes Search API를 조회합니다. 곡명·아티스트·앨범·재생 길이가 정확히 맞는 단일 결과만 공유합니다. 오버레이 곡명을 누르면 추천창이 열립니다. 자동으로 연결되지 않은 곡은 검색 후보를 확인하거나 Apple Music 곡 링크를 붙여 넣어 추천할 수 있습니다.
+- 현재 곡의 커버를 최대 192픽셀 JPEG로 읽어 내 화면에 표시합니다. 방에는 Apple 카탈로그의 공개 커버 링크만 공유합니다.
 - 앱의 보관함 ID를 Apple Music 곡 ID로 간주하지 않습니다.
 - Mac 음악 앱의 임의 곡 재생·친구 곡 동기화·대기열 추가는 지원하지 않습니다. 해당 기능은 기존 Apple Music 웹 플레이어를 사용하세요.
 - 자동화 권한은 연결 후 음악 앱이 열려 있을 때만 요청합니다. 음악 앱을 자동 실행하지 않습니다.

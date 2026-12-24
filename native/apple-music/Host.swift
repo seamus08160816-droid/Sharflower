@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ImageIO
 
 struct HostError: Error { let message: String; var code: Int = 0 }
 let input = FileHandle.standardInput
@@ -40,12 +41,46 @@ func readMusic() throws -> [String: Any] {
     let state = text(1) == "playing" ? "playing" : "paused"
     return ["state": state, "title": text(2), "artist": text(3), "album": text(4), "duration": number(5), "position": number(6), "persistentId": text(7)]
 }
+// Read only the current track, and strip metadata when generating a small local thumbnail.
+func readArtwork() throws -> [String: Any] {
+    let reply = try script("""
+    tell application id "com.apple.Music"
+        set t to current track
+        set identityFields to {persistent ID of t as text, name of t as text, artist of t as text, album of t as text}
+        try
+            set pictureBytes to raw data of artwork 1 of t
+            return identityFields & {pictureBytes}
+        on error
+            return identityFields
+        end try
+    end tell
+    """)
+    guard let bytes = reply.atIndex(5)?.data, !bytes.isEmpty, bytes.count <= 20 * 1024 * 1024,
+          let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 192
+          ] as CFDictionary) else { return [:] }
+    let jpeg = NSMutableData()
+    guard let output = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else { return [:] }
+    CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    guard CGImageDestinationFinalize(output), jpeg.length <= 65536 else { return [:] }
+    func text(_ index: Int) -> String { String((reply.atIndex(index)?.stringValue ?? "").prefix(500)) }
+    return ["persistentId": text(1), "title": text(2), "artist": text(3), "album": text(4),
+            "coverUrl": "data:image/jpeg;base64," + jpeg.base64EncodedString(options: [])]
+}
 func handle(_ request: [String: Any]) throws -> [String: Any] {
     guard let command = request["command"] as? String else { throw HostError(message: "잘못된 요청입니다.") }
     switch command {
     case "status":
         let app = musicApp()
-        return ["protocol": hostProtocol, "running": app != nil, "session": app.map { Int($0.processIdentifier) } ?? 0]
+        return ["protocol": hostProtocol, "artwork": true, "running": app != nil, "session": app.map { Int($0.processIdentifier) } ?? 0]
+    case "artwork":
+        _ = try requireApp(request)
+        let value = try readArtwork()
+        _ = try requireApp(request)
+        return value
     case "read":
         _ = try requireApp(request)
         let value = try readMusic()

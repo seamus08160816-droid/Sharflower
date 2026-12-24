@@ -39,6 +39,10 @@ test('real toolbar popup confirms ownership transfer in the page without native 
   await popup.evaluate('document.querySelector(".room-management").open = true');
   await expect.poll(() => popup.evaluate(`Boolean(document.querySelector('select[aria-label="새 방장"]'))`)).toBe(true);
   await expect.poll(() => popup.evaluate(`Boolean(document.querySelector('select[aria-label="새 방장"] option[value="${friend.state.self.id}"]'))`), { timeout: 15_000 }).toBe(true);
+  await popup.evaluate(`window.ownerPicker = document.querySelector('select[aria-label="새 방장"]'); ownerPicker.focus()`);
+  await rpc({ type: 'UPDATE_SETTINGS', patch: { theme: 'dark' } });
+  await expect.poll(() => popup.evaluate('document.documentElement.dataset.theme')).toBe('dark');
+  assert.ok(await popup.evaluate('ownerPicker.isConnected && document.activeElement === ownerPicker'));
   await popup.evaluate(`window.transferRequests = 0; const nativeMessage = chrome.runtime.sendMessage.bind(chrome.runtime); chrome.runtime.sendMessage = (message, ...args) => { if (message.type === 'API' && message.path === '/v1/rooms/transfer') transferRequests++; return nativeMessage(message, ...args); }; window.confirmCalls = 0; window.confirmResult = null; const nativeConfirm = window.confirm.bind(window); window.confirm = (...args) => { confirmCalls++; confirmResult = nativeConfirm(...args); return confirmResult; };`);
   const choose = () => popup.evaluate(`(() => { const select = document.querySelector('select[aria-label="새 방장"]'); select.value = ${JSON.stringify(friend.state.self.id)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   const click = async text => {
@@ -47,6 +51,16 @@ test('real toolbar popup confirms ownership transfer in the page without native 
     await popup.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
     await popup.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
   };
+  await click('강퇴');
+  assert.ok(await popup.evaluate('document.querySelector(".member-entry .inline-confirmation:not([hidden])").textContent.includes("새 방장 후보")'));
+  await click('취소');
+  assert.equal((await api('/v1/state', friend.token)).room.id, state.room.id);
+  await click('강퇴'); await click('강퇴 확인');
+  await expect.poll(async () => (await api('/v1/state', friend.token)).room).toBeNull();
+  await expect.poll(() => popup.evaluate('document.querySelectorAll(".kick-member").length')).toBe(0);
+  await api('/v1/rooms/join', friend.token, 'POST', { code: state.room.code });
+  await expect.poll(() => popup.evaluate('document.querySelectorAll(".kick-member").length'), { timeout: 15000 }).toBe(1);
+  await popup.evaluate('document.querySelector(".room-management").open = true');
   await choose(); await click('방장 권한 넘기기');
   const diagnostics = await popup.evaluate('({ confirmCalls, confirmResult, inline: Boolean(document.querySelector("[data-transfer-confirmation]:not([hidden])")) })');
   assert.equal(diagnostics.confirmCalls, 0, `Toolbar diagnostics: ${JSON.stringify(diagnostics)}, nativeDialogs=${nativeDialogs}, transferRequests=${await popup.evaluate('transferRequests')}`);
@@ -59,6 +73,7 @@ test('real toolbar popup confirms ownership transfer in the page without native 
   await expect.poll(async () => (await api('/v1/state', friend.token)).room.ownerId).toBe(friend.state.self.id);
   assert.equal(await popup.evaluate('transferRequests'), 1); assert.equal(nativeDialogs, 0);
   await expect.poll(() => popup.evaluate(`Boolean(document.querySelector('select[aria-label="새 방장"]'))`)).toBe(false);
+  assert.equal(await popup.evaluate('document.querySelectorAll(".kick-member").length'), 0);
   const final = await rpc({ type: 'GET_APP' }); assert.equal(final.room.ownerId, friend.state.self.id); assert.equal(final.members.length, 2);
   await api('/v1/rooms/current', friend.token, 'PATCH', { roomId: state.room.id, password: 'new-owner-secret' });
   const denied = await fetch(base + '/v1/rooms/current', { method: 'PATCH', headers: { Authorization: `Bearer ${ownToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId: state.room.id, password: '' }) });

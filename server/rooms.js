@@ -9,7 +9,7 @@ export async function roomSelection(one, userId) {
 }
 
 export async function roomRoute({ path, method, body, userId, one, all, run, stmt, batch, snapshot, now, newId, newCode, passwordHash, passwordMatches, throttle, emit = () => {} }) {
-  if (!/^\/v1\/rooms(?:\/(join|leave|current|switch|transfer))?$/.test(path)) return null;
+  if (!/^\/v1\/rooms(?:\/(join|leave|current|switch|transfer|kick))?$/.test(path)) return null;
   const select = roomId => stmt('INSERT INTO active_rooms (user_id, room_id) SELECT user_id, room_id FROM members WHERE user_id = ? AND room_id = ? ON CONFLICT(user_id) DO UPDATE SET room_id = excluded.room_id WHERE active_rooms.room_id != excluded.room_id', userId, roomId);
   const ids = async roomId => (await all('SELECT user_id FROM members WHERE room_id = ?', roomId)).map(row => row.user_id);
   const finish = async (roomId, status = 200, peers) => { await emit([userId, ...(peers || await ids(roomId))]); return { status, data: await snapshot(userId) }; };
@@ -52,6 +52,17 @@ export async function roomRoute({ path, method, body, userId, one, all, run, stm
     const peers = await ids(room.id);
     await batch([stmt(`DELETE FROM rooms WHERE id = ? AND owner_id = ? AND id = ${activeRoomExpression('rooms.owner_id')}`, room.id, userId), stmt(`DELETE FROM members WHERE room_id = ? AND user_id = ? AND room_id = ${activeRoomExpression('members.user_id')}`, room.id, userId)]);
     return finish(room.id, 200, peers);
+  }
+  if (method === 'POST' && path === '/v1/rooms/kick') {
+    if (room.owner_id !== userId) roomFail(403, '방장만 참여자를 강퇴할 수 있습니다.');
+    if (body.roomId !== room.id || typeof body.userId !== 'string' || !body.userId || body.userId === userId ||
+        !Number.isSafeInteger(body.joinedAt)) roomFail(400, '강퇴할 참여자를 확인해 주세요.');
+    // Bind confirmation to this membership, even if the account leaves and rejoins.
+    const result = await run(`DELETE FROM members WHERE room_id = ? AND user_id = ? AND joined_at = ?
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = members.room_id AND owner_id = ?
+        AND id = ${activeRoomExpression('rooms.owner_id')})`, room.id, body.userId, body.joinedAt, userId);
+    if (!(result.meta?.changes ?? result.changes)) roomFail(409, '방장이나 참여 상태가 변경되었습니다.');
+    return finish(room.id, 200, [body.userId, ...await ids(room.id)]);
   }
   if (method === 'POST' && path === '/v1/rooms/transfer') {
     if (room.owner_id !== userId) roomFail(403, '방장만 권한을 넘길 수 있습니다.');

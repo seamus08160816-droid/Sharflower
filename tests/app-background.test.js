@@ -4,13 +4,15 @@ import assert from 'node:assert/strict';
 test('worker routes app controls and queue without tab APIs; preferences and room identity survive disconnect', async t => {
   const stored = { settings: { sharePlayback: false }, spotifyAuth: { clientId: 'a'.repeat(32), accessToken: 'private-access', refreshToken: 'private-refresh', expiresAt: 1e15 },
     credentials: { 'https://sharflower-music-rooms.lucidchant5.chatgpt.site': 'room-token' }, snapshot: { self: { id: 'self', sharePlayback: false }, room: { id: 'room' }, members: [], rooms: [{ id: 'room' }] } };
-  const listeners = [], events = () => ({ addListener() {} }); let tabGets = 0, socket; const writes = [];
+  const listeners = [], events = () => ({ addListener() {} }); let tabGets = 0, socket, alarm; const writes = [];
   const previousChrome = globalThis.chrome, previousSocket = globalThis.WebSocket;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (String(url).startsWith('https://api.spotify.com/')) {
       assert.equal(options.headers.Authorization, 'Bearer private-access');
       if (new URL(url).pathname === '/v1/search') return Response.json({ tracks: { items: [{ id: '0000000000000000000002', type: 'track', name: 'Cross song', artists: [{ name: 'Artist' }], duration_ms: 180_000 }] } });
       if (options.method !== 'GET') { writes.push({ url, options }); return new Response(null, { status: 204 }); }
+      if (writes.at(-1)?.options.body) return Response.json({ device: { id: 'mac', name: 'Mac' }, is_playing: true, progress_ms: 10_000,
+        item: { id: '0000000000000000000002', type: 'track', name: 'Cross song', duration_ms: 180_000, artists: [{ name: 'Artist' }] } });
       return Response.json({ device: { id: 'mac', name: 'Mac' }, is_playing: true,
         item: { id: '0VjIjW4GlUZAMYd2vXMi3b', type: 'track', name: 'Native app song', artists: [{ name: 'Artist' }] } });
     }
@@ -22,7 +24,7 @@ test('worker routes app controls and queue without tab APIs; preferences and roo
       async sendMessage() {}, onMessage: { addListener(fn) { listeners.push(fn); } }, onStartup: events(), onInstalled: events() },
     storage: { local: { async get() { return structuredClone(stored); }, async setAccessLevel() {}, async set(value) { Object.assign(stored, structuredClone(value)); } } },
     permissions: { async contains() { return true; }, onAdded: events(), onRemoved: events() },
-    alarms: { async create() {}, onAlarm: events() },
+    alarms: { async create() {}, onAlarm: { addListener(fn) { alarm = fn; } } },
     tabs: { async query() { return []; }, async get() { tabGets++; throw Error('app sources must never call tabs.get'); }, onActivated: events(), onUpdated: events(), onRemoved: events() },
     windows: { onFocusChanged: events() }
   };
@@ -43,6 +45,10 @@ test('worker routes app controls and queue without tab APIs; preferences and roo
     track: { title: 'Cross song', artist: 'Artist', sourceUrl: 'https://music.youtube.com/watch?v=fixture0001' }, timing: { positionMs: 10_000, durationMs: 180_000, rate: 1 } } }];
   socket.onmessage({ data: JSON.stringify({ type: 'snapshot', data: next }) });
   await rpc({ type: 'START_FOLLOW', userId: 'friend', roomId: 'room' });
+  for (let n = 0; n < 50 && (await rpc({ type: 'GET_APP' })).following.status !== 'verifying'; n++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.equal((await rpc({ type: 'GET_APP' })).following.positionSynced, false);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  alarm({ name: 'sharflower-reconnect' });
   for (let n = 0; n < 50 && (await rpc({ type: 'GET_APP' })).following.status !== 'following'; n++) await new Promise(resolve => setTimeout(resolve, 2));
   state = await rpc({ type: 'GET_APP' });
   assert.equal(state.following.status, 'following'); assert.equal(state.following.matchedTrack.platform, 'spotify'); assert.equal(state.following.positionSynced, true);

@@ -86,7 +86,7 @@ test('web-player adapters share platform labels and queue only within the curren
   await ownSpotify.getByRole('button', { name: '이전 곡', exact: true }).click();
   await expect(ownSpotify.getByRole('button', { name: '이전 곡', exact: true })).toHaveAttribute('aria-busy', 'false');
   await ownSpotify.getByRole('button', { name: '다음 곡', exact: true }).click({ clickCount: 6 });
-  await expect.poll(() => spotify.evaluate(() => fixture.controls)).toEqual(['previous', ...Array(6).fill('next')]);
+  await expect.poll(() => spotify.evaluate(() => fixture.controls)).toEqual(['previous', 'next']);
   await expect(ownSpotify.getByRole('button', { name: '다음 곡', exact: true })).toHaveAttribute('aria-busy', 'false');
   await spotify.evaluate(id => {
     document.querySelector('#playback-context').href = `/playlist/context?uri=spotify%3Atrack%3A${id}`;
@@ -113,9 +113,9 @@ test('web-player adapters share platform labels and queue only within the curren
   await expect(ownApple.locator('.control').nth(1)).toHaveAttribute('aria-busy', 'false');
   assert.equal(await apple.evaluate(() => fixture.isPlaying), true, 'pause/play after previous remains responsive');
   await ownApple.getByRole('button', { name: '다음 곡', exact: true }).click({ clickCount: 6 });
-  await expect.poll(() => apple.evaluate(() => fixture.controls.filter(action => action === 'next').length)).toBe(6);
+  await expect.poll(() => apple.evaluate(() => fixture.controls.filter(action => action === 'next').length)).toBe(1);
   await expect(ownApple.getByRole('button', { name: '다음 곡', exact: true })).toHaveAttribute('aria-busy', 'false');
-  await expect(ownApple.locator('.bubble')).toHaveText('Skipped 123456795');
+  await expect(ownApple.locator('.bubble')).toHaveText('Skipped 123456790');
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).controls.sync).toBe(true);
   await api('/v1/playback', friend.token, 'POST', { state: 'playing', track: appleTrack, timing: { positionMs: 12_000, durationMs: 180_000, rate: 1 } });
   await expect.poll(async () => (await rpc({ type: 'GET_APP' })).members.find(member => member.id === friend.state.self.id)?.online).toBe(true);

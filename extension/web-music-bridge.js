@@ -32,9 +32,19 @@
       value.title = String(value.title || '').slice(0, 200); value.artist = String(value.artist || '').slice(0, 200);
       value.coverUrl = String(value.coverUrl || '').slice(0, 2048);
       const encoded = JSON.stringify(value);
-      if (encoded.length <= 4096 && (force || encoded !== last)) { last = encoded; document.dispatchEvent(new CustomEvent('sharflower:web-metadata', { detail: encoded })); }
+      // Playback time is sampled on demand. Ticking clocks alone need no second DOM read.
+      const key = JSON.stringify({ ...value, sampledAt: undefined, position: undefined });
+      if (encoded.length <= 4096 && (force || key !== last)) { last = key; document.dispatchEvent(new CustomEvent('sharflower:web-metadata', { detail: encoded })); }
     } catch { /* The DOM adapter remains available when a site's player is unavailable. */ }
   };
-  document.addEventListener('sharflower:request-web-metadata', () => publish(true));
-  setInterval(publish, 800);
+  // The page world survives extension reloads. Stop polling when its reader goes away.
+  let timer, lastRequest;
+  document.addEventListener('sharflower:request-web-metadata', () => {
+    lastRequest = Date.now();
+    if (!timer) timer = setInterval(() => {
+      if (Date.now() - lastRequest > 15000) { clearInterval(timer); timer = null; return; }
+      publish();
+    }, 1000);
+    publish(true);
+  });
 })();

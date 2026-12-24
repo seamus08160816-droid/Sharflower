@@ -26,10 +26,24 @@ export async function syncPlaybackInPage({ platform, id, state, token, timing, c
   const align = async ({ read, seek, duration, rate }) => {
     if (!hasTiming || !seek || !Number.isFinite(read())) return { positionSynced: false };
     if (crossPlatform && (!Number.isFinite(duration?.()) || Math.abs(duration() * 1000 - timing.durationMs) > 2000)) return { positionSynced: false };
-    check(); if (rate) await rate(timing.rate); check();
-    await seek(desired(duration?.())); check();
-    await wait(() => Number.isFinite(read()) && Math.abs(read() - desired(duration?.())) <= 1.5);
-    return { positionSynced: true };
+    // A player can start the track before its seek control is ready. Bound
+    // confirmation so a failed seek doesn't tear down the whole session.
+    const deadline = Math.min(lease.until - 300, performance.now() + 2000);
+    let timeout;
+    try {
+      const expired = new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('seek timeout')), Math.max(0, deadline - performance.now()));
+      });
+      check(); if (rate) await Promise.race([rate(timing.rate), expired]); check();
+      if (performance.now() >= deadline) return { positionSynced: false };
+      await Promise.race([seek(desired(duration?.())), expired]); check();
+      while (performance.now() < deadline) {
+        check();
+        if (Number.isFinite(read()) && Math.abs(read() - desired(duration?.())) <= 1.5) return { positionSynced: true };
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    } catch { check(); } finally { clearTimeout(timeout); }
+    return { positionSynced: false };
   };
   const seconds = text => /^\d{1,3}:\d{2}(?::\d{2})?$/.test(String(text || '').trim()) ? String(text).trim().split(':').reduce((sum, part) => sum * 60 + Number(part), 0) : NaN;
   const itemId = item => String(item?.attributes?.playParams?.catalogId || item?.attributes?.playParams?.id || item?.playParams?.catalogId || item?.playParams?.id || item?.id || '');
@@ -47,7 +61,7 @@ export async function syncPlaybackInPage({ platform, id, state, token, timing, c
       if (!player || !['loadVideoById', 'playVideo', 'pauseVideo'].every(key => typeof player[key] === 'function')) throw new Error('YouTube Music 탭을 새로고침하고 다시 동기화해 주세요.');
       const current = () => player.getVideoData?.()?.video_id;
       if (state === 'paused' && current() !== id) { player.pauseVideo(); await wait(() => player.getPlayerState?.() === 2 || document.querySelector('video, audio')?.paused); return { ok: true, waiting: true }; }
-      if (current() !== id) player.loadVideoById(hasTiming ? { videoId: id, startSeconds: desired() } : id);
+      if (current() !== id) player.loadVideoById(hasTiming ? { videoId: id, startSeconds: crossPlatform ? 0 : desired() } : id);
       else if (state === 'playing') player.playVideo(); else player.pauseVideo();
       await wait(() => {
         const media = document.querySelector('video, audio'), value = player.getPlayerState?.();
@@ -65,7 +79,7 @@ export async function syncPlaybackInPage({ platform, id, state, token, timing, c
       if (state === 'playing' && (changed || !player.isPlaying)) await player.play();
       else if (state === 'paused' && player.isPlaying) await player.pause();
       check(); await wait(() => itemId(player.nowPlayingItem) === id && Boolean(player.isPlaying) === (state === 'playing'));
-      const aligned = await align({ read: () => itemId(player.nowPlayingItem) === id ? player.currentPlaybackTime ?? player.player?.currentPlaybackTime : NaN, seek: typeof player.seekToTime === 'function' ? value => player.seekToTime(value) : null, duration: () => player.currentPlaybackDuration });
+      const aligned = await align({ read: () => itemId(player.nowPlayingItem) === id ? player.currentPlaybackTime ?? player.player?.currentPlaybackTime : NaN, seek: typeof player.seekToTime === 'function' ? value => player.seekToTime(value) : null, duration: () => player.currentPlaybackDuration ?? player.nowPlayingItem?.attributes?.durationInMillis / 1000 });
       return { ok: true, ...aligned };
     }
     const toggle = async desired => {

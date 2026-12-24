@@ -13,13 +13,13 @@ test('Spotify web source canonicalizes current song, reports playback and confir
     querySelector: selector => selector === 'img' ? { src: 'https://i.scdn.co/image/cover' } : { href: 'https://open.spotify.com/intl-ko/track/4iV5W9uYEdYUVa79Axb7Rh?si=tracking', textContent: 'Spotify title' },
     querySelectorAll: () => [{ textContent: 'Artist' }]
   };
-  const context = { location: { hostname: 'open.spotify.com' }, URL, setTimeout, clearTimeout, setInterval() {}, MutationObserver: class { observe() {} },
+  const context = { location: { hostname: 'open.spotify.com' }, URL, setTimeout, clearTimeout, setInterval() {}, MutationObserver: class { observe() {} disconnect() {} },
     document: { addEventListener() {}, documentElement: {}, querySelector(selector) {
       if (selector === 'audio, video') return media;
       if (selector.includes('now-playing-widget')) return root;
       return play;
     } },
-    chrome: { runtime: { async sendMessage(value) { reports.push(value); }, onMessage: { addListener(value) { listeners.push(value); } } } }
+    chrome: { runtime: { id: 'fixture', async sendMessage(value) { reports.push(value); }, onMessage: { addListener(value) { listeners.push(value); } } } }
   };
   const sandbox = vm.createContext(context); vm.runInContext(spotifyTrack, sandbox); vm.runInContext(sourceControls, sandbox); vm.runInContext(source, sandbox);
   assert.equal(reports[0].data.track.sourceUrl, 'https://open.spotify.com/track/4iV5W9uYEdYUVa79Axb7Rh');
@@ -41,13 +41,13 @@ test('Spotify resolves album-linked current titles from the now-playing track UR
   }, querySelectorAll: selector => selector.includes('/artist/') ? [artist] : [title] };
   let playing = true;
   const play = { getAttribute: name => name === 'aria-label' ? playing ? '일시 정지하기' : '재생하기' : null, click() { playing = !playing; } };
-  const context = { location: { hostname: 'open.spotify.com' }, URL, setTimeout, clearTimeout, setInterval() {}, MutationObserver: class { observe() {} },
+  const context = { location: { hostname: 'open.spotify.com' }, URL, setTimeout, clearTimeout, setInterval() {}, MutationObserver: class { observe() {} disconnect() {} },
     document: { documentElement: {}, addEventListener() {}, querySelector(selector) {
       if (selector === 'audio, video') return { paused: true, readyState: 4, ended: false };
       if (selector.includes('now-playing-widget') || selector.includes('now-playing-bar') || selector === 'footer') return root;
       return play;
     }, querySelectorAll: selector => selector.includes('view') ? [] : [uri] },
-    chrome: { runtime: { async sendMessage(message) { reports.push(message); }, onMessage: { addListener(listener) { listeners.push(listener); } } } }
+    chrome: { runtime: { id: 'fixture', async sendMessage(message) { reports.push(message); }, onMessage: { addListener(listener) { listeners.push(listener); } } } }
   };
   const sandbox = vm.createContext(context); vm.runInContext(spotifyTrack, sandbox); vm.runInContext(sourceControls, sandbox); vm.runInContext(source, sandbox);
   assert.equal(reports[0].data.track.sourceUrl, `https://open.spotify.com/track/${id}`);
@@ -66,9 +66,9 @@ test('Apple Music page bridge exports only track metadata and the source uses Mu
   const player = { isAuthorized: true, isPlaying: true, currentPlaybackTime: 12.5, musicUserToken: 'SHOULD_NEVER_BE_SENT', playNext() {}, nowPlayingItem: { id: '987654321', attributes: { name: 'Apple title', artistName: 'Artist', playParams: { id: '987654321' }, artwork: { url: 'https://is1-ssl.mzstatic.com/image/{w}x{h}{c}.{f}' } } } };
   const document = { documentElement: {}, querySelector: selector => selector === 'audio, video' ? { paused: true, ended: false, readyState: 4 } : null,
     addEventListener(type, listener) { events.set(type, listener); }, dispatchEvent(event) { events.get(event.type)?.(event); } };
-  const context = { location: { hostname: 'music.apple.com', pathname: '/kr/browse' }, URL, Event, setTimeout, clearTimeout, setInterval(fn) { interval.push(fn); }, MutationObserver: class { observe() {} },
+  const context = { location: { hostname: 'music.apple.com', pathname: '/kr/browse' }, URL, Event, setTimeout, clearTimeout, setInterval(fn) { interval.push(fn); }, MutationObserver: class { observe() {} disconnect() {} },
     document, window: { MusicKit: { getInstance: () => player } }, navigator: { mediaSession: { metadata: null, playbackState: 'none' } }, CustomEvent: class { constructor(type, { detail }) { this.type = type; this.detail = detail; } },
-    chrome: { runtime: { async sendMessage(value) { reports.push(value); }, onMessage: { addListener(fn) { context.listener = fn; } } } }
+    chrome: { runtime: { id: 'fixture', async sendMessage(value) { reports.push(value); }, onMessage: { addListener(fn) { context.listener = fn; } } } }
   };
   const sandbox = vm.createContext(context);
   vm.runInContext(sourceControls, sandbox); vm.runInContext(source, sandbox);

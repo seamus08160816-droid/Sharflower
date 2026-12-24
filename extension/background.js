@@ -1,3 +1,5 @@
+import './i18n.js';
+import { authorizePanel, togglePanel } from './toolbar-panel.js';
 import { playbackTiming, outgoingTiming, localTiming } from './playback-timing.js';
 import { DEFAULT_SETTINGS, SONG_TITLE_LANGUAGES, musicItem, musicLink, platformOfUrl, MUSIC_PATTERNS } from './shared.js';
 import { createSongTitles } from './song-titles.js';
@@ -58,7 +60,13 @@ async function findFollowTrack(job) {
   if (job.controller.signal.aborted) return { candidates: [] };
   const source = sources.get(job.source.tabId);
   if (!source || source.documentId !== job.source.documentId) throw new Error('음악 플레이어 연결이 변경되었어요. 다시 동기화해 주세요.');
-  if (source.kind === 'app') return { candidates: await appPlayers.search(source, job) };
+  if (source.kind === 'app') {
+    try { return { candidates: await appPlayers.search(source, job) }; }
+    catch (error) {
+      return { candidates: [], retryable: error instanceof TypeError || error.name === 'TimeoutError',
+        error: error.message || 'Spotify에서 곡을 찾지 못했어요.' };
+    }
+  }
   const tab = await chrome.tabs.get(job.source.tabId).catch(() => null);
   if (job.controller.signal.aborted) return { candidates: [] };
   if (platformOfUrl(tab?.url) !== job.session.platform) throw new Error('곡을 찾을 음악 탭을 다시 확인해 주세요.');
@@ -66,10 +74,12 @@ async function findFollowTrack(job) {
   try {
     const result = await Promise.race([
       chrome.scripting.executeScript({ target: { tabId: job.source.tabId, ...(job.source.documentId ? { documentIds: [job.source.documentId] } : { frameIds: [0] }) }, world: 'MAIN',
-        func: searchTracksInPage, args: [{ platform: job.session.platform, title: job.track.title, artist: job.track.artist || '', token: job.operationId }] }),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('곡 검색 응답이 늦어요. 다시 동기화해 주세요.')), 9000); })
+        func: searchTracksInPage, args: [{ platform: job.session.platform, ...job.query, broad: job.broad, token: job.operationId }] }),
+      new Promise(resolve => { timer = setTimeout(() => resolve([]), 9000); })
     ]);
     return result?.[0]?.result || { candidates: [], error: '음악 플레이어의 검색에 연결할 수 없어요.' };
+  } catch {
+    return { candidates: [], error: '음악 탭에서 검색을 실행하지 못했어요. 탭을 확인하고 다시 시도해 주세요.' };
   } finally { clearTimeout(timer); }
 }
 async function applyFollowPlayback(job) {
@@ -162,6 +172,11 @@ async function api(path, { method = 'GET', body } = {}) {
   if (!response.ok) throw new Error(result.error || '서버에 연결할 수 없습니다.');
   return result;
 }
+async function rememberTrack(track) {
+  if (JSON.stringify(lastOwnTrack) === JSON.stringify(track)) return;
+  lastOwnTrack = track;
+  await chrome.storage.local.set({ lastOwnTrack });
+}
 const appPlayers = new AppPlayers({ chrome, onChange: () => { chrome.runtime.sendMessage({ type: 'APP_STATE_CHANGED' }).catch(() => {}); },
   async onSource(provider, value) {
     const id = `app:${provider}`, previous = sources.get(id);
@@ -170,7 +185,7 @@ const appPlayers = new AppPlayers({ chrome, onChange: () => { chrome.runtime.sen
     else sources.set(id, { ...value, publicId: previous?.documentId === value.documentId ? previous.publicId : crypto.randomUUID(), reportedAt: Date.now(), startedAt: value.state === 'playing' &&
       (previous?.state !== 'playing' || previous?.track?.sourceUrl !== value.track?.sourceUrl) ? Date.now() : previous?.startedAt || 0 });
     const source = chooseSource();
-    if (source?.track && (source.state === 'playing' || source.provider === 'atelier')) { lastOwnTrack = source.track; await chrome.storage.local.set({ lastOwnTrack }); }
+    if (source?.track && (source.state === 'playing' || source.provider === 'atelier')) await rememberTrack(source.track);
     else if (lastOwnTrack?.platform === 'atelier') { lastOwnTrack = null; await chrome.storage.local.set({ lastOwnTrack }); }
     schedulePublish(); listenAlong.update(); await broadcast();
   }
@@ -187,8 +202,9 @@ function chooseSource() {
 }
 function overlayState() {
   const source = chooseSource();
+  const localTitle = source?.localTitle || '';
   const self = snapshot.self ? { ...snapshot.self, online: true,
-    playback: { track: songTitles.get(lastOwnTrack?.platform === 'atelier' && source?.provider !== 'atelier' ? null : lastOwnTrack, settings.songTitleLanguage), state: source?.state === 'playing' ? 'playing' : 'paused' } } : null;
+    playback: { localTitle, appleDisplay: source?.appleDisplay, track: source?.appleDisplay ? source.track : songTitles.get(lastOwnTrack?.platform === 'atelier' && source?.provider !== 'atelier' ? null : lastOwnTrack, settings.songTitleLanguage), state: source?.state === 'playing' ? 'playing' : 'paused' } } : null;
   return { ...snapshot, self, connected, settings, following: listenAlong.view(),
     controls: { kind: source?.kind || 'web', queueReason: source?.queueReason || '', queueAlbums: source?.provider !== 'spotify', sourceId: source ? source.publicId || `${representativeId}:${source.documentId || source.platform}` : null, connected: Boolean(source), sync: Boolean(source?.capabilities?.sync), crossPlatformSync: Boolean(source?.capabilities?.sync && canMatchPlatforms(source?.platform, source?.platform)), platform: source?.platform || platformOfUrl(source?.track?.sourceUrl), queue: Boolean(source?.track && source?.capabilities?.queue), play: Boolean(source?.capabilities?.play),
       previous: Boolean(source?.capabilities?.previous), next: Boolean(source?.capabilities?.next), currentTrack: songTitles.get(source?.track || null, settings.songTitleLanguage) } };
@@ -201,11 +217,14 @@ function isVisible(tab, activeIds) {
   try { return /^https?:$/.test(new URL(tab.url).protocol) && !settings.hiddenSites.includes(new URL(tab.url).hostname); }
   catch { return false; }
 }
-async function broadcast() {
-  const active = await activeTabIds(); const data = overlayState();
-  const tabs = await chrome.tabs.query({});
+async function broadcast({ languageChanged = false } = {}) {
+  // Hidden documents suspend on visibilitychange and fetch fresh state on return.
+  const tabs = await chrome.tabs.query(languageChanged ? {} : { active: true });
+  const active = new Set(tabs.filter(tab => tab.active).map(tab => tab.id));
+  const data = overlayState();
   await Promise.allSettled(tabs.map(tab => chrome.tabs.sendMessage(tab.id, {
-    type: 'OVERLAY_STATE', data: { ...data, active: isVisible(tab, active) }
+    type: 'OVERLAY_STATE', data: isVisible(tab, active) ? { ...data, active: true }
+      : { active: false, settings: { uiLanguage: settings.uiLanguage } }
   }, { frameId: 0 })));
   chrome.runtime.sendMessage({ type: 'APP_STATE_CHANGED' }).catch(() => {});
 }
@@ -293,6 +312,11 @@ function schedulePublish() {
     publishChain = publishChain.catch(() => {}).then(async () => {
       if (!token || !settings.sharePlayback) return;
       const source = chooseSource();
+      if (source?.localTitle) {
+        // A native title without a verified URL belongs only on my device.
+        await api('/v1/playback', { method: 'POST', body: { state: 'unknown', track: null, timing: null } });
+        return;
+      }
       const track = source?.provider === 'atelier' ? source.track : source?.state === 'playing' ? source.track : lastOwnTrack;
       await api('/v1/playback', { method: 'POST', body: { state: source?.state || 'stopped', track: songTitles.get(track, settings.songTitleLanguage), timing: source?.track?.sourceUrl === track?.sourceUrl ? outgoingTiming(source, Date.now(), serverRoundTripMs / 2) : null, updateTitle: true, updateMetadata: source?.provider === 'atelier' } });
     }).catch(() => {});
@@ -304,9 +328,9 @@ async function registerOverlayNow() {
   const registered = await chrome.scripting.getRegisteredContentScripts();
   if (registered.some(script => script.id === 'sharflower-overlay')) await chrome.scripting.unregisterContentScripts({ ids: ['sharflower-overlay'] });
   if (patterns.length) await chrome.scripting.registerContentScripts([{ id: 'sharflower-overlay', matches: patterns,
-    excludeMatches: MUSIC_PATTERNS, js: ['overlay.js'], runAt: 'document_idle', allFrames: false }]);
+    excludeMatches: MUSIC_PATTERNS, js: ['i18n.js', 'overlay.js'], runAt: 'document_idle', allFrames: false }]);
   const tabs = await chrome.tabs.query({});
-  await Promise.allSettled(tabs.filter(tab => /^https?:\/\//.test(tab.url || '')).map(tab => chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['overlay.js'] })));
+  await Promise.allSettled(tabs.filter(tab => /^https?:\/\//.test(tab.url || '')).map(tab => chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['i18n.js', 'overlay.js'] })));
 }
 function registerOverlay() {
   registrationChain = registrationChain.catch(() => {}).then(registerOverlayNow);
@@ -318,16 +342,23 @@ async function restoreMusicSources(inject = false) {
     if (inject) {
       const youtube = platformOfUrl(tab.url) === 'youtube-music';
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: youtube ? ['music-bridge.js'] : ['spotify-track.js', 'web-music-bridge.js'] });
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: youtube ? ['source-controls.js', 'music-source.js', 'overlay.js'] : ['spotify-track.js', 'source-controls.js', 'web-music-source.js', 'overlay.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: youtube ? ['source-controls.js', 'music-source.js', 'i18n.js', 'overlay.js'] : ['spotify-track.js', 'source-controls.js', 'web-music-source.js', 'i18n.js', 'overlay.js'] });
     }
     await chrome.tabs.sendMessage(tab.id, { type: 'SOURCE_REFRESH' }, { frameId: 0 });
   }));
+}
+function applyLanguage() {
+  const ui = SharflowerI18n.create();
+  ui.use(settings.uiLanguage);
+  chrome.action?.setTitle?.({ title: ui.t('Sharflower 설정') }).catch(() => {});
 }
 const ready = (async () => {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   const saved = await chrome.storage.local.get(['settings', 'credentials', 'snapshot', 'lastOwnTrack', 'listenAlong']);
   settings = { ...DEFAULT_SETTINGS, ...saved.settings }; credentials = saved.credentials || {};
   if (!Object.hasOwn(SONG_TITLE_LANGUAGES, settings.songTitleLanguage)) settings.songTitleLanguage = DEFAULT_SETTINGS.songTitleLanguage;
+  if (!SharflowerI18n.languages.includes(settings.uiLanguage)) settings.uiLanguage = 'auto';
+  applyLanguage();
   token = credentials[settings.serverUrl] || null;
   snapshot = saved.snapshot || snapshot; lastOwnTrack = saved.lastOwnTrack || null;
   reactionFeed = { key: reactionKey(snapshot), roomId: snapshot.room?.id, cursor: snapshot.room?.reactionCursor || 0 };
@@ -340,12 +371,19 @@ ready.then(() => restoreMusicSources()).catch(() => {});
 function trustedUI(sender) {
   try {
     const url = new URL(sender.url);
-    return url.href.startsWith(chrome.runtime.getURL('')) && (!sender.tab || ['/settings.html', '/floating.html'].includes(url.pathname));
+    return url.href.startsWith(chrome.runtime.getURL('')) && (!sender.tab || ['/settings.html', '/floating.html', '/panel.html'].includes(url.pathname));
   } catch { return false; }
 }
 async function handle(message, sender) {
+  if (sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('panel.html')) {
+    if (!await authorizePanel(message, sender)) throw new Error('설정 패널 인증이 만료되었습니다.');
+    if (message.type === 'PANEL_INIT') return true;
+  }
   await ready;
   if (message.type === 'GET_OVERLAY') {
+    if (sender.frameId === 0 && sender.tab?.id && /^https?:/.test(sender.url)) {
+      chrome.action?.setPopup({ tabId: sender.tab.id, popup: '' }).catch(() => {});
+    }
     const active = await activeTabIds(); return { ...overlayState(), active: isVisible(sender.tab, active) };
   }
   if (message.type === 'SET_OVERLAY_MINIMIZED') {
@@ -371,7 +409,7 @@ async function handle(message, sender) {
     return overlayState();
   }
   if (message.type === 'SWITCH_ROOM') {
-    if (sender.tab && sender.frameId !== 0) throw new Error('방을 선택할 수 없는 화면입니다.');
+    if (sender.tab && sender.frameId !== 0 && !trustedUI(sender)) throw new Error('방을 선택할 수 없는 화면입니다.');
     const server = settings.serverUrl, account = snapshot.self?.id;
     const switchRoom = async () => {
       if (settings.serverUrl !== server || snapshot.self?.id !== account) throw new Error('연결 정보가 변경되었습니다.');
@@ -413,16 +451,20 @@ async function handle(message, sender) {
     sources.set(sender.tab.id, { timing, platform, state: data.state, track, sequence: data.sequence, documentId: sender.documentId,
       reportedAt: Date.now(), startedAt, capabilities: { sync: data.capabilities?.sync === true, queue: platform === 'youtube-music' || Boolean(data.capabilities?.queue), play: Boolean(data.capabilities?.play), previous: Boolean(data.capabilities?.previous), next: Boolean(data.capabilities?.next) } });
     const source = chooseSource();
-    if (source?.state === 'playing' && source.track) {
-      lastOwnTrack = source.track; await chrome.storage.local.set({ lastOwnTrack });
-    }
+    if (source?.state === 'playing' && source.track) await rememberTrack(source.track);
     schedulePublish(); listenAlong.update(); await broadcast(); return null;
   }
   if (message.type === 'RECOMMEND_CURRENT') {
     if (sender.tab && sender.frameId !== 0 && !trustedUI(sender)) throw new Error('추천할 수 없는 화면입니다.');
-    const source = chooseSource(), track = source?.track || lastOwnTrack;
+    const source = chooseSource(); let track = source?.track;
     if (!token || !snapshot.room || message.roomId !== snapshot.room.id) throw new Error('추천할 방을 먼저 선택해 주세요.');
-    if (!source?.track || !track || track.sourceUrl !== message.sourceUrl) throw new Error('현재 곡이 변경됐어요. 다시 선택해 주세요.');
+    if (source?.appleDisplay && message.appleId === source.appleDisplay.id && !track) {
+      const display = source.appleDisplay;
+      const link = musicLink(message.sourceUrl, 'track');
+      if (link.platform !== 'apple-music') throw new Error('Apple Music 곡 링크를 입력해 주세요.');
+      const choice = display.choices.find(item => item.sourceUrl === link.sourceUrl);
+      track = musicItem(choice || { title: display.title, artist: display.artist, sourceUrl: link.sourceUrl });
+    } else if (!track || track.sourceUrl !== message.sourceUrl) throw new Error('현재 곡이 변경됐어요. 다시 선택해 주세요.');
     if (track.platform === 'atelier') throw new Error('atelier 로컬 곡은 재생 가능한 추천 링크로 공유할 수 없어요.');
     const server = settings.serverUrl, account = snapshot.self?.id, roomId = snapshot.room.id;
     await api('/v1/recommendations', { method: 'POST', body: { roomId, item: songTitles.get(track, settings.songTitleLanguage), requestId: crypto.randomUUID() } });
@@ -478,14 +520,16 @@ async function handle(message, sender) {
   if (message.type === 'CONTROL') {
     if (sender.tab && sender.frameId !== 0 && !trustedUI(sender)) throw new Error('재생을 제어할 수 없는 화면입니다.');
     if (!['previous', 'play', 'pause', 'next'].includes(message.action)) throw new Error('지원하지 않는 제어입니다.');
-    if (listenAlong.session) { listenAlong.stop(); await listenAlong.canceling; }
     const source = chooseSource();
     if (!source || !['previous', 'play', 'pause', 'next'].includes(message.action)) throw new Error('음악 플레이어를 먼저 연결해 주세요.');
     const tabId = representativeId, documentId = source.documentId, account = snapshot.self?.id;
     const key = `${tabId}:${documentId || source.platform}`;
     const capability = ['play', 'pause'].includes(message.action) ? 'play' : message.action;
-    if (!source.capabilities[capability] && !controlQueue.has(key)) throw new Error('현재 사용할 수 없는 기능입니다.');
-    return controlQueue.enqueue(key, async signal => {
+    const skip = capability !== 'play';
+    if (!source.capabilities[capability] && (skip || !controlQueue.has(key))) throw new Error('현재 사용할 수 없는 기능입니다.');
+    const execute = async signal => {
+      if (listenAlong.session) listenAlong.stop();
+      await listenAlong.canceling;
       const current = sources.get(tabId);
       if (source.kind === 'app') {
         if (signal.aborted || account !== snapshot.self?.id || representativeId !== tabId || !current || current.documentId !== documentId) throw new Error('앱 연결이 변경됐어요. 다시 눌러 주세요.');
@@ -494,13 +538,12 @@ async function handle(message, sender) {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
       if (signal.aborted || account !== snapshot.self?.id || representativeId !== tabId || !current || current.documentId !== documentId ||
         !musicTab(tab?.url) || platformOfUrl(tab.url) !== source.platform) throw new Error('음악 탭 연결이 변경됐어요. 다시 눌러 주세요.');
-      // Track changes are the purpose of a queued skip; pin the document instead of
-      // comparing it against the song that was visible when the burst began.
       const response = await chrome.tabs.sendMessage(tabId, { type: 'SOURCE_CONTROL', action: message.action, commandId: crypto.randomUUID() },
         documentId ? { documentId } : { frameId: 0 });
       if (!response?.ok) throw new Error(response?.error || '재생 제어에 실패했습니다.');
       return { state: response.state };
-    });
+    };
+    return skip ? controlQueue.skip(key, execute) : controlQueue.enqueue(key, execute);
   }
   if (!trustedUI(sender)) throw new Error('설정창에서 실행해 주세요.');
   if (message.type === 'OPEN_FLOATING') {
@@ -546,6 +589,7 @@ async function handle(message, sender) {
     if (Number.isInteger(message.patch?.maxVisibleFriends) && message.patch.maxVisibleFriends >= 0 && message.patch.maxVisibleFriends <= 50) patch.maxVisibleFriends = message.patch.maxVisibleFriends;
     if (['auto', 'web', 'spotify-app', 'apple-music-app', 'atelier-app'].includes(message.patch?.preferredSource)) patch.preferredSource = message.patch.preferredSource;
     if (['auto', 'light', 'dark'].includes(message.patch?.theme)) patch.theme = message.patch.theme;
+    if (SharflowerI18n.languages.includes(message.patch?.uiLanguage)) patch.uiLanguage = message.patch.uiLanguage;
     if (Object.hasOwn(SONG_TITLE_LANGUAGES, message.patch?.songTitleLanguage)) patch.songTitleLanguage = message.patch.songTitleLanguage;
     if (Array.isArray(message.patch?.hiddenSites)) patch.hiddenSites = message.patch.hiddenSites.filter(site => /^[a-z0-9.-]+$/i.test(site)).slice(0, 100);
     if ('sharePlayback' in patch || 'shareLastActive' in patch) {
@@ -553,15 +597,16 @@ async function handle(message, sender) {
       await acceptSnapshot(await api('/v1/me', { method: 'PATCH', body: patch }));
     }
     settings = { ...settings, ...patch }; await chrome.storage.local.set({ settings });
+    if ('uiLanguage' in patch) applyLanguage();
     const selected = chooseSource();
-    if ((selected?.state === 'playing' || selected?.provider === 'atelier') && selected.track) { lastOwnTrack = selected.track; await chrome.storage.local.set({ lastOwnTrack }); }
+    if ((selected?.state === 'playing' || selected?.provider === 'atelier') && selected.track) await rememberTrack(selected.track);
     else if (lastOwnTrack?.platform === 'atelier') { lastOwnTrack = null; await chrome.storage.local.set({ lastOwnTrack }); }
-    listenAlong.update(); await broadcast(); schedulePublish(); return overlayState();
+    listenAlong.update(); await broadcast({ languageChanged: 'uiLanguage' in patch }); schedulePublish(); return overlayState();
   }
   if (message.type === 'REFRESH_PERMISSION') { await registerOverlay(); await broadcast(); return null; }
   if (message.type === 'API') {
     const receivedRead = /^\/v1\/reactions\/received(?:\?before=\d{1,15})?$/.test(message.path) && (!message.method || message.method === 'GET');
-    if (!receivedRead && !/^\/v1\/(rooms(?:\/join|\/leave|\/current|\/transfer)?|recommendations(?:\/[\w-]+)?|profiles\/[\w-]+|me)$/.test(message.path)) throw new Error('허용되지 않은 요청입니다.');
+    if (!receivedRead && !/^\/v1\/(rooms(?:\/join|\/leave|\/current|\/transfer|\/kick)?|recommendations(?:\/[\w-]+)?|profiles\/[\w-]+|me)$/.test(message.path)) throw new Error('허용되지 않은 요청입니다.');
     const result = await api(message.path, { method: message.method || 'GET', body: message.body });
     // Reading a profile must not announce a state change and trigger another read.
     if (!message.method || message.method === 'GET') return result;
@@ -587,7 +632,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onActivated.addListener(() => { ready.then(broadcast).catch(() => {}); });
 chrome.windows.onFocusChanged.addListener(() => { ready.then(broadcast).catch(() => {}); });
 chrome.tabs.onRemoved.addListener(id => { if (listenAlong.session?.sourceTabId === id) listenAlong.stop('음악 탭이 닫혀 동기화를 중지했어요.'); sources.delete(id); chooseSource(); schedulePublish(); ready.then(broadcast).catch(() => {}); });
+chrome.action?.onClicked.addListener(async tab => {
+  if (await togglePanel(tab.id).catch(() => false)) return;
+  await chrome.action.setPopup({ tabId: tab.id, popup: 'popup.html' });
+  try { await chrome.action.openPopup(); } catch { await chrome.runtime.openOptionsPage(); }
+});
+chrome.tabs.onRemoved.addListener(id => chrome.storage.session?.remove('panel:' + id));
 chrome.tabs.onUpdated.addListener((id, change) => {
+  if (change.status === 'loading') chrome.action?.setPopup({ tabId: id, popup: 'popup.html' }).catch(() => {});
   if (change.url && listenAlong.session?.sourceTabId === id && platformOfUrl(change.url) !== listenAlong.session.platform) listenAlong.stop('음악 플랫폼이 변경되어 동기화를 중지했어요.');
   if (change.url && !musicTab(change.url) && sources.has(id)) {
     sources.delete(id); chooseSource(); schedulePublish(); ready.then(broadcast).catch(() => {});
@@ -598,4 +650,11 @@ chrome.permissions.onRemoved.addListener(() => { ready.then(registerOverlay).the
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'sharflower-reconnect') ready.then(() => { connect(); appPlayers.poll('spotify').catch(() => {}); appPlayers.poll('apple').catch(() => {}); appPlayers.poll('atelier').catch(() => {}); broadcast().catch(() => {}); schedulePublish(); }); });
 const attachOpenTabs = () => ready.then(() => restoreMusicSources(true)).then(registerOverlay).then(broadcast).catch(() => {});
 chrome.runtime.onStartup.addListener(() => { ready.then(() => listenAlong.stop()).then(attachOpenTabs).catch(() => {}); });
-chrome.runtime.onInstalled.addListener(attachOpenTabs);
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  attachOpenTabs();
+  if (reason !== 'install') return;
+  // Optional site access needs a button click in an extension page.
+  chrome.permissions.contains({ origins: ['http://*/*', 'https://*/*'] })
+    .then(granted => granted ? undefined : chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') }))
+    .catch(() => {}); // The same permission remains available in Settings.
+});

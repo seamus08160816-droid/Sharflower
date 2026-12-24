@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Sharflower",
-  "version": "0.8.0",
-  "description": "같은 방 친구들의 재생 음악과 추천곡을 확인합니다.",
+  "version": "0.9.0",
+  "description": "__MSG_description__",
   "minimum_chrome_version": "120",
   "permissions": [
     "storage",
     "scripting",
+    "activeTab",
     "alarms"
   ],
   "host_permissions": [
@@ -33,12 +34,23 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Sharflower 설정",
+    "default_title": "__MSG_settings__",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png"
     }
   },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "panel.html"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ]
+    }
+  ],
   "options_page": "settings.html",
   "content_scripts": [
     {
@@ -58,6 +70,7 @@
       "js": [
         "source-controls.js",
         "music-source.js",
+        "i18n.js",
         "overlay.js"
       ],
       "run_at": "document_idle"
@@ -83,6 +96,7 @@
         "spotify-track.js",
         "source-controls.js",
         "web-music-source.js",
+        "i18n.js",
         "overlay.js"
       ],
       "run_at": "document_idle"
@@ -94,5 +108,6 @@
   "optional_permissions": [
     "identity",
     "nativeMessaging"
-  ]
+  ],
+  "default_locale": "en"
 }

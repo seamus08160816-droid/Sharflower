@@ -79,7 +79,11 @@ test('extension worker routes own controls, rejects stale source reports, and ke
   assert.equal((await visibility({ id: 3, url: 'https://second.example.com/' })).data.active, true, 'each Chrome window keeps its selected tab visible');
   assert.equal((await visibility({ id: 1, url: 'https://music.youtube.com/' })).data.active, false, 'inactive tabs remain hidden');
   assert.equal((await visibility({ id: 4, url: 'chrome://extensions/' })).data.active, false, 'Chrome internal pages are excluded');
+  const start = delivered.length;
   await send({ type: 'UPDATE_SETTINGS', patch: { hiddenSites: ['second.example.com'] } });
+  const updates = delivered.slice(start).filter(entry => entry.message.type === 'OVERLAY_STATE');
+  assert.ok(updates.some(entry => entry.tabId === 2 && entry.message.data.active));
+  assert.ok(!updates.some(entry => entry.tabId === 1), 'regular room snapshots skip inactive tabs');
   assert.equal((await visibility({ id: 3, url: 'https://second.example.com/' })).data.active, false, 'site exclusions apply to every window');
   await send({ type: 'UPDATE_SETTINGS', patch: { hiddenSites: [] } });
   assert.equal(result.data.settings.sharePlayback, true, 'new accounts start sharing even when connected to an older server');

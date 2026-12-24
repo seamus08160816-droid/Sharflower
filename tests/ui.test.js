@@ -29,8 +29,26 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   const avatar = await friend.locator('.avatar').boundingBox();
   assert.ok(cover.x < bubble.x && bubble.x < avatar.x, 'cover → song → profile follows the drawing');
   const rec = friend.locator('.recommended'); const recBox = await rec.boundingBox();
-  assert.ok(recBox.x < cover.x && recBox.y < cover.y, 'recommended cover sits diagonally behind the current cover');
+  assert.ok(recBox.x < cover.x);
+  assert.equal(recBox.y + recBox.height / 2, cover.y + cover.height / 2);
   assert.ok(Number(await rec.evaluate(e => getComputedStyle(e).opacity)) < .5);
+  const disc = rec.locator('.vinyl');
+  assert.equal(await rec.evaluate(e => getComputedStyle(e).borderRadius), '50%');
+  assert.notEqual(await disc.evaluate(e => getComputedStyle(e).transform), 'matrix(1, 0, 0, 1, 0, 0)');
+  const capture = async name => page.screenshot({ path: 'artifacts/vinyl-' + name + '.png',
+    clip: { x: Math.floor(cover.x - 90), y: Math.floor(cover.y - 28), width: 380, height: 100 } });
+  await capture('rest');
+  await page.mouse.move(cover.x - 3, cover.y + 20);
+  await expect(rec).toHaveCSS('opacity', '1');
+  await expect(disc).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)');
+  const openRecord = await rec.boundingBox();
+  assert.ok(openRecord.x + openRecord.width < cover.x);
+  assert.equal(openRecord.y, recBox.y);
+  await capture('open');
+  await page.mouse.move(openRecord.x + 26, openRecord.y + 26, { steps: 8 });
+  assert.ok(await rec.evaluate(e => e.matches(':hover')));
+  await page.mouse.move(10, 10);
+  await expect(rec).toHaveCSS('opacity', '0.42');
   await own.locator('.main-cover').click();
   assert.match(await page.locator('#activity').textContent(), /연결된 유튜브 뮤직 탭으로 이동/);
   await own.locator('.bubble').click();
@@ -92,6 +110,16 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(450);
   const bounds = await root.boundingBox(); assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 391);
   await page.screenshot({ path: 'artifacts/preview-compact.png', fullPage: true });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const width of [390, 350, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    await rec.hover({position:{x:12,y:22}});
+    const record = await rec.boundingBox();
+    const list = await root.locator('.friend-list').boundingBox();
+    assert.ok(record.x >= Math.max(0, list.x), 'rolled-out record remains inside viewport and scroll area');
+    assert.ok(record.x + record.width <= (await friend.locator('.main-cover').boundingBox()).x);
+    await page.mouse.move(5, 5);
+  }
   assert.deepEqual(errors, []);
 
   // Exercise the actual settings UI and HTTP service; only Chrome's transport/permission APIs are stubbed.
@@ -133,7 +161,7 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   });
   await ui.route('**/extension/*', async route => {
     const name = new URL(route.request().url()).pathname.split('/').pop();
-    if (['settings.html', 'settings.css', 'appearance.css', 'profile-autosave.js', 'settings.js', 'shared.js', 'music-protocol.js', 'popup.html'].includes(name)) return route.fulfill({ path: resolve('extension', name) });
+    if (['settings.html', 'i18n.js', 'settings.css', 'appearance.css', 'profile-autosave.js', 'settings.js', 'shared.js', 'music-protocol.js', 'popup.html'].includes(name)) return route.fulfill({ path: resolve('extension', name) });
     return route.abort();
   });
   await ui.goto(base + '/extension/settings.html');
@@ -147,6 +175,22 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   await ui.screenshot({ path: 'artifacts/settings-room.png', fullPage: true });
   await ui.locator('.nav').getByRole('button', { name: '곡 추천' }).click();
   await ui.getByText('링크로 추천', { exact: true }).click();
+  const kind = ui.locator('.link-recommendation select');
+  const notify = async () => {
+    const reads = await ui.evaluate(() => {
+      testStateListeners.forEach(listener => listener({ type: 'APP_STATE_CHANGED' }));
+      return appReadResponses;
+    });
+    await expect.poll(() => ui.evaluate(() => appReadResponses)).toBeGreaterThan(reads);
+  };
+  await kind.focus();
+  await notify();
+  await expect(kind).toBeFocused();
+  await kind.selectOption('album');
+  await kind.blur();
+  await notify();
+  await expect(kind).toHaveValue('album');
+  await kind.selectOption('track');
   await ui.getByLabel('음악 링크').fill('https://music.youtube.com/watch?v=abcdefghijk');
   await ui.getByLabel('곡·앨범 이름').fill('모두에게 추천하는 곡');
   await ui.getByRole('button', { name: '방 전체에 추천하기', exact: true }).click();
@@ -157,9 +201,30 @@ test('browser: reference layout, recommendation hit target, own controls, offlin
   assert.equal(settings.hideOfflineUsers, true);
   await ui.getByRole('checkbox', { name: '재생하지 않는 사용자 숨기기' }).check();
   assert.equal(settings.hideInactiveUsers, true); assert.equal(settings.hideOfflineUsers, true);
-  await ui.getByLabel('최대 표시 친구 수', { exact: true }).selectOption('3'); assert.equal(settings.maxVisibleFriends, 3);
-  await ui.getByLabel('최대 표시 친구 수', { exact: true }).selectOption('0'); assert.equal(settings.maxVisibleFriends, 0);
+  const limit = ui.getByLabel('최대 표시 친구 수', { exact: true });
+  await limit.fill('43'); await limit.press('Enter'); await expect.poll(() => settings.maxVisibleFriends).toBe(43);
+  const range = ui.getByRole('slider', { name: '친구 수 조절' });
+  await range.focus(); await range.press('ArrowLeft'); await expect.poll(() => settings.maxVisibleFriends).toBe(42);
+  await expect(limit).toHaveValue('42');
+  await ui.locator('.all-friends').click(); await expect.poll(() => settings.maxVisibleFriends).toBe(0);
   await ui.screenshot({ path: 'artifacts/settings-display.png', fullPage: true });
+  await ui.locator('summary').filter({hasText:'Spotify Connect'}).click();
+  const client = ui.getByLabel('Spotify Client ID', { exact: true });
+  await client.fill('a'.repeat(32));
+  await ui.evaluate(() => {
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = message => message.type === 'SPOTIFY_CONFIGURE'
+      ? new Promise(resolve => { window.finishSave = () => resolve({ ok: true }); })
+      : send(message);
+  });
+  const saveClient = ui.getByRole('button', { name: 'Client ID 저장', exact: true });
+  await saveClient.click();
+  await client.fill('new draft');
+  await client.blur();
+  await ui.evaluate(() => finishSave());
+  await expect(saveClient).toBeEnabled();
+  await notify();
+  await expect(client).toHaveValue('new draft');
   await ui.locator('.nav').getByRole('button', { name: '곡 추천', exact: true }).click();
   await ui.getByRole('button', { name: '추천 이력 다시 불러오기', exact: true }).waitFor();
   failProfileHistory = false;

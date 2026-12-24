@@ -104,7 +104,8 @@ test('Spotify app starts at the projected position and seeks paused tracks witho
   const { spotify } = client(async (url, options) => { if (options.method === 'GET') return Response.json(playback()); writes.push({ url, options }); return new Response(null, { status: 204 }); }, { accessToken: 'valid', expiresAt: 1e9 });
   await spotify.init();
   const track = { sourceUrl: `https://open.spotify.com/track/${trackId}` }, timing = { positionMs: 30_000, durationMs: 200_000, rate: 1, sampledAt: 98_000 };
-  assert.equal((await spotify.follow(track, 'playing', 'desktop', undefined, timing)).positionSynced, true);
+  const result = await spotify.follow(track, 'playing', 'desktop', undefined, timing);
+  assert.equal(result.verifyPlayback, true); assert.equal(result.positionSynced, false);
   assert.equal(JSON.parse(writes[0].options.body).position_ms, 32_000);
   await spotify.follow(track, 'paused', 'desktop', undefined, timing);
   assert.match(writes[1].url, /pause\?/); assert.match(writes[2].url, /seek\?.*position_ms=30000/);

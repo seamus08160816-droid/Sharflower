@@ -72,6 +72,7 @@ test('Chrome connects to the installed native host; app settings work in options
   await page.goto(`chrome-extension://${id}/settings.html#settings`);
   const response = await page.evaluate(() => chrome.runtime.sendNativeMessage('com.sharflower.apple_music', { id: 'chrome-status', command: 'status' }));
   assert.equal(response.ok, true); assert.equal(response.data.protocol, 1);
+  await page.locator('summary').filter({hasText:'Spotify Connect'}).click();
   const clientId = 'c'.repeat(32); await page.getByLabel('Spotify Client ID', { exact: true }).fill(clientId);
   await page.getByRole('button', { name: 'Client ID 저장', exact: true }).click();
   await expect(page.getByLabel('Spotify Client ID', { exact: true })).toHaveValue(clientId);
@@ -89,7 +90,7 @@ test('Chrome connects to the installed native host; app settings work in options
   await popup.evaluate('document.querySelector("[data-tab=settings]").click()');
   await expect.poll(() => popup.evaluate('document.querySelector(".app-connection[data-provider=spotify] input")?.value')).toBe(clientId);
   assert.equal(await popup.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'new app settings fit the toolbar popup');
-  await popup.evaluate('document.querySelector(".app-connection[data-provider=spotify]").scrollIntoView({block:"start"})');
+  await popup.evaluate('document.querySelector(".app-connection[data-provider=spotify]").closest("details").open=true;document.querySelector(".app-connection[data-provider=spotify]").scrollIntoView({block:"start"})');
   const screenshot = await popup.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile('artifacts/app-connections-popup.png', Buffer.from(screenshot.data, 'base64')); assert.deepEqual(errors, []);
 });

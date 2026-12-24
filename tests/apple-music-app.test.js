@@ -48,3 +48,51 @@ test('song changing while Apple catalog lookup is pending is never published as 
   apple.resolve = async () => matchAppleTrack(metadata, [result]);
   const state = await apple.read(); assert.equal(state.source, null); assert.match(state.detail, /곡이 변경/);
 });
+
+test('empty Korean storefront tries US once and keeps only a verified catalog link', async () => {
+  const countries = [];
+  const apple = new AppleMusicApp({ runtime: {}, fetch: async function(url) {
+    assert.equal(this, globalThis);
+    const country = new URL(url).searchParams.get('country'); countries.push(country);
+    return Response.json({ results: country === 'kr' ? [] : [{ ...result, trackViewUrl: 'https://music.apple.com/us/song/123' }] });
+  } });
+  assert.equal((await apple.resolve(metadata, 'kr')).sourceUrl, 'https://music.apple.com/us/song/123');
+  await apple.resolve(metadata, 'kr'); assert.deepEqual(countries, ['kr', 'us']);
+});
+
+test('catalog errors preserve local Mac title and playback controls without sharing a guessed URL', async () => {
+  const apple = new AppleMusicApp({ runtime: {}, fetch: async () => { throw new TypeError('Network error'); } });
+  apple.request = async command => command === 'status' ? { protocol: 1, session: 4, running: true } :
+    { ...metadata, persistentId: 'local', state: 'playing', position: 13 };
+  const { source, detail } = await apple.read();
+  assert.equal(source.track, null); assert.equal(source.localTitle, metadata.title);
+  assert.equal(source.state, 'playing'); assert.ok(source.capabilities.play && source.capabilities.next);
+  assert.equal(source.timing, null); assert.match(detail, /다시 시도/);
+});
+
+test('Mac artwork stays local, is reused per track and cannot follow a track change', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const coverUrl = JSON.parse(await readFile('tests/fixtures/atelier/playing.json')).data.track.coverUrl;
+  const apple = new AppleMusicApp({ runtime: {}, fetch: async () => Response.json({ results: [] }) });
+  let reads = 0, persistentId = 'first';
+  apple.request = async command => {
+    if (command === 'status') return { protocol: 1, session: 1, running: true, artwork: true };
+    if (command === 'artwork') { reads++; return { ...metadata, persistentId: 'first', coverUrl }; }
+    return { ...metadata, persistentId, state: 'paused' };
+  };
+  const { source } = await apple.read();
+  assert.equal(source.track, null); assert.equal(source.appleDisplay.coverUrl, coverUrl);
+  assert.equal((await apple.read()).source.appleDisplay.id, source.appleDisplay.id);
+  assert.equal(reads, 1);
+  persistentId = 'second';
+  const next = (await apple.read()).source;
+  assert.notEqual(next.appleDisplay.id, source.appleDisplay.id); assert.equal(next.appleDisplay.coverUrl, '');
+});
+test('unconfirmed Apple tracks provide choices without publishing the first match', async () => {
+  const apple = new AppleMusicApp({ runtime: {}, fetch: async () => Response.json({ results: [result, { ...result, trackId: 124, trackViewUrl: 'https://music.apple.com/kr/song/124' }] }) });
+  apple.request = async command => command === 'status' ? { protocol: 1, running: true, session: 1 } : { ...metadata, state: 'playing' };
+  const { source } = await apple.read();
+  assert.equal(source.track, null); assert.equal(source.appleDisplay.choices.length, 2);
+  assert.equal(source.appleDisplay.coverUrl, result.artworkUrl100);
+  assert.equal(matchAppleTrack(metadata, [{ ...result, collectionName: 'Album - Single', artworkUrl100: '', artworkUrl60: result.artworkUrl100 }]).coverUrl, result.artworkUrl100);
+});

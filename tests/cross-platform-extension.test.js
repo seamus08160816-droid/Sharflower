@@ -18,7 +18,10 @@ function configureYoutube(tracks) {
     fixture.searches++;
     const contents = fixture.tracks.filter((track, index) => index && body.query.includes(track.title)).map(track => ({ musicResponsiveListItemRenderer: {
       playlistItemData: { videoId: track.id },
-      navigationEndpoint: { watchEndpoint: { videoId: track.id, watchEndpointMusicSupportedConfigs: { watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' } } } },
+      navigationEndpoint: { watchEndpoint: { videoId: track.id } },
+      overlay: { musicItemThumbnailOverlayRenderer: { content: { musicPlayButtonRenderer: { playNavigationEndpoint: {
+        watchEndpoint: { videoId: track.id, watchEndpointMusicSupportedConfigs: { watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' } } }
+      } } } } },
       flexColumns: [
         { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: track.title }] } } },
         { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Artist', navigationEndpoint: { browseEndpoint: { browseId: 'UCfixture' } } }] } } }
@@ -83,14 +86,22 @@ test('native Chrome resolves all six platform directions, aligns time, follows p
       if(external) await api('/v1/presence',friend.token,{online:true});
       const title=`Cross song ${index+1}`,sourceUrl=link(from,ids(from)[index+1]);
       const publish=state=>api('/v1/playback',friend.token,{state,track:{title,artist:'Artist',sourceUrl},timing:{positionMs:5000,durationMs:30000,rate:1}});
-      await publish('playing');await expect(other.locator('.bubble')).toHaveText(title);await other.locator('.avatar').click();
+      const lateTiming = !external && target==='apple-music' && index===0;
+      if(lateTiming) await api('/v1/playback',friend.token,{state:'playing',track:{title,artist:'Artist',sourceUrl}});
+      else await publish('playing');
+      await expect(other.locator('.bubble')).toHaveText(title);await other.locator('.avatar').click();
       await root.getByRole('button',{name:'동기화',exact:true}).click();
+      if(lateTiming){
+        await expect.poll(async()=>(await rpc({type:'GET_APP'})).following.status).toBe('needs-match');
+        await publish('playing');
+      }
       await expect.poll(async()=>(await rpc({type:'GET_APP'})).following.status).toBe('following').catch(async error=>{throw new Error(`${target} from ${from}: ${JSON.stringify((await rpc({type:'GET_APP'})).following)}; page errors: ${JSON.stringify(errors)}; ${error.message}`)});
       const following=(await rpc({type:'GET_APP'})).following;
       assert.equal(following.matchedTrack.sourceUrl,link(target,ids(target)[index+1]));assert.equal(following.positionSynced,true);
       await expect.poll(()=>music.evaluate(()=>fixture.index)).toBe(index+1);
       assert.ok(await music.evaluate(limit=>fixture.position>=5&&fixture.position<limit,external?30:12));
       const searches=await music.evaluate(()=>fixture.searches);
+      if(lateTiming) assert.equal(searches,1,'late timing confirms the original candidate without a second search');
       await publish('paused');await expect.poll(()=>music.evaluate(()=>fixture.paused)).toBe(true);
       assert.equal(await music.evaluate(()=>fixture.searches),searches,'pause reuses the resolved target recording');
       if(target==='spotify') await expect(music.locator('[data-testid=search-input]')).toHaveValue('original query');

@@ -1,5 +1,5 @@
 // Runs in the existing player's MAIN world. Only bounded song metadata is returned.
-export async function searchTracksInPage({ platform, title, artist, token }) {
+export async function searchTracksInPage({ platform, title, artist, token, broad = false }) {
   const hosts = { 'youtube-music': 'music.youtube.com', spotify: 'open.spotify.com', 'apple-music': 'music.apple.com' };
   if (location.protocol !== 'https:' || location.hostname !== hosts[platform] || typeof title !== 'string' || !title.trim() || title.length > 200 || typeof artist !== 'string' || artist.length > 200 || !/^[\w:-]{8,160}$/.test(token || '')) return { candidates: [], error: '곡을 찾을 음악 플레이어를 확인해 주세요.' };
   if (window.__sharflowerFollowBusy || window.__sharflowerQueueBusy || window.__sharflowerWebQueueBusy) return { candidates: [], error: '플레이어의 이전 작업이 끝난 뒤 다시 찾아 주세요.' };
@@ -47,9 +47,9 @@ export async function searchTracksInPage({ platform, title, artist, token }) {
         const row = value.musicResponsiveListItemRenderer;
         if (row) {
           const columns = row.flexColumns || [], heading = runs(columns[0]);
-          const endpoint = row.navigationEndpoint?.watchEndpoint || heading.find(run => run.navigationEndpoint?.watchEndpoint)?.navigationEndpoint.watchEndpoint ||
-            row.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint;
-          const id = row.playlistItemData?.videoId || endpoint?.videoId;
+          const endpoints = [row.navigationEndpoint?.watchEndpoint, ...heading.map(run => run.navigationEndpoint?.watchEndpoint),
+            row.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint].filter(endpoint => endpoint?.videoId);
+          const id = row.playlistItemData?.videoId || endpoints[0]?.videoId;
           if (/^[\w-]{11}$/.test(id || '') && !seen.has(id)) {
             seen.add(id); const details = columns.slice(1).flatMap(runs);
             const artistRuns = details.filter(run => /^UC/.test(run.navigationEndpoint?.browseEndpoint?.browseId || ''));
@@ -57,7 +57,7 @@ export async function searchTracksInPage({ platform, title, artist, token }) {
             const lengths = [...(row.fixedColumns || []).flatMap(runs), ...details].map(run => seconds(run.text)).filter(Boolean);
             candidates.push({ type: 'track', title: text(heading.map(run => run.text || '').join('')), artist: text(artistRuns.map(run => run.text).join(', ') || details[0]?.text), album: text(albumRuns.map(run => run.text).join('')),
               durationMs: lengths.at(-1) || null, sourceUrl: `https://music.youtube.com/watch?v=${id}`,
-              officialAudio: endpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType === 'MUSIC_VIDEO_TYPE_ATV',
+              officialAudio: endpoints.some(endpoint => endpoint.videoId === id && endpoint.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType === 'MUSIC_VIDEO_TYPE_ATV'),
               coverUrl: String(row.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?.at(-1)?.url || '').slice(0, 2048) });
           }
           return;
@@ -69,6 +69,7 @@ export async function searchTracksInPage({ platform, title, artist, token }) {
     search = document.querySelector('[data-testid="search-input"], input[role="searchbox"]');
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     if (!search || !set) throw new Error('Spotify 웹 플레이어의 검색창을 연 뒤 다시 찾아 주세요.');
+    if (broad && document.activeElement === search) throw new Error('Spotify 검색을 마친 뒤 다시 찾아 주세요.');
     oldQuery = search.value; query = term; set.call(search, query); search.dispatchEvent(new Event('input', { bubbles: true }));
     const read = () => {
       const found = [], ids = new Set();
@@ -98,6 +99,7 @@ export async function searchTracksInPage({ platform, title, artist, token }) {
   try {
     const candidates = await Promise.race([work(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('곡 검색 응답이 늦어요. 다시 찾아 주세요.')), 8000); })]);
     check(); return { candidates };
-  } catch (error) { return { candidates: [], error: /[가-힣]/.test(error.message || '') ? error.message.slice(0, 200) : '음악 플레이어의 곡 검색에 연결할 수 없어요. 음악 탭을 새로고침하고 다시 찾아 주세요.' }; }
+  } catch (error) { return { candidates: [], retryable: !(search && search.value !== query),
+    error: /[가-힣]/.test(error.message || '') ? error.message.slice(0, 200) : '음악 플레이어의 곡 검색에 연결할 수 없어요. 음악 탭을 새로고침하고 다시 찾아 주세요.' }; }
   finally { clearTimeout(timer); if (window.__sharflowerTrackSearch === lease) lease.cancel(); }
 }

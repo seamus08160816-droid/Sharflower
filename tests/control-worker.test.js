@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS } from '../extension/shared.js';
 
-test('worker serializes bursts from multiple overlays, follows skips within one document, and cancels after a source changes', async t => {
+test('multiple overlays cannot queue skips during a command or its cooldown', async t => {
   const listeners = [], event = () => ({ addListener() {} });
   const saved = { settings: { ...DEFAULT_SETTINGS, sharePlayback: false }, snapshot: { self: { id: 'self' }, members: [] } };
   let currentDocument = 'document-a', sequence = 0, native = async () => ({ ok: true, state: 'playing' });
@@ -42,9 +42,11 @@ test('worker serializes bursts from multiple overlays, follows skips within one 
   const responses = await Promise.all(actions.map((action, i) => send({ type: 'CONTROL', action }, {
     url: `https://overlay-${i % 2}.example`, tab: { id: 2 + i % 2 }, frameId: 0
   })));
-  assert.ok(responses.every(response => response.ok), JSON.stringify(responses));
-  assert.deepEqual(calls, actions); assert.equal(maximum, 1);
+  assert.deepEqual(responses.map(r => r.ok), [true,false,false,true,true,false]);
+  assert.deepEqual(calls, ['next','pause','play']); assert.equal(maximum, 1);
   assert.equal((await send({ type: 'CONTROL', action: 'invalid' })).ok, false);
+  assert.equal((await send({ type: 'CONTROL', action: 'previous' })).ok, false);
+  await new Promise(resolve => setTimeout(resolve, 820));
   let release;
   native = () => new Promise(resolve => { release = resolve; });
   const first = send({ type: 'CONTROL', action: 'next' });

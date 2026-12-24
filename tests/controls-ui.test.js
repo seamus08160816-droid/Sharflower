@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium, expect } from '@playwright/test';
 import { findChrome } from '../scripts/chrome.js';
 
-const overlayScript = await readFile(new URL('../extension/overlay.js', import.meta.url), 'utf8');
+const overlayScript = (await Promise.all(['i18n', 'overlay'].map(file => readFile(new URL(`../extension/${file}.js`, import.meta.url), 'utf8')))).join('\n');
 async function fixture(t, { apple = false } = {}) {
   const executablePath = await findChrome();
   if (!executablePath) { t.skip('Chromium is required.'); return; }
@@ -30,26 +30,22 @@ async function fixture(t, { apple = false } = {}) {
   return page;
 }
 
-test('rapid playback clicks stay enabled, toggle immediately, cap at 16, and recover after failure', async t => {
+test('skip locks both arrows for 800ms and until completion without replaying clicks', async t => {
   const page = await fixture(t); if (!page) return;
+  await page.clock.install();
   const buttons = page.locator('#sharflower-root .controls button');
-  await buttons.nth(1).click({ clickCount: 6 });
-  assert.deepEqual(await page.evaluate(() => testControls.actions), ['pause', 'play', 'pause', 'play', 'pause', 'play']);
-  await expect(buttons.nth(1)).toHaveAttribute('aria-label', '일시정지');
-  await page.evaluate(() => { Object.assign(testControls.state.controls, { play: false, previous: false, next: false }); testControls.overlay.setState(testControls.state); });
-  for (const button of await buttons.all()) await expect(button).toBeEnabled();
-  await page.evaluate(() => { for (let i = 0; i < 11; i++) testControls.overlay.root.querySelector('[data-action="next"]').click(); });
-  assert.equal(await page.evaluate(() => testControls.actions.length), 16);
-  await expect(page.locator('#sharflower-root .notice')).toContainText('입력이 많아요');
-  await page.evaluate(() => testControls.waiting.forEach(command => command.reject(new Error('테스트 연결 실패'))));
-  await expect.poll(() => page.evaluate(() => testControls.overlay.pendingControls.length)).toBe(0);
-  await expect(buttons.nth(2)).toBeDisabled();
-  await page.evaluate(() => { Object.assign(testControls.state.controls, { play: true, previous: true, next: true }); testControls.overlay.setState(testControls.state); });
-  await buttons.nth(2).click();
-  assert.equal(await page.evaluate(() => testControls.actions.length), 17);
-  await expect(buttons.nth(2)).toBeEnabled();
-  await page.evaluate(() => testControls.waiting.at(-1).resolve({ state: 'playing' }));
-  await expect(buttons.nth(2)).toHaveAttribute('aria-busy', 'false');
+  await buttons.nth(2).click({ clickCount: 6 });
+  await expect(buttons.first()).toBeDisabled(); await expect(buttons.last()).toBeDisabled();
+  await expect(buttons.nth(1)).toBeEnabled();
+  await page.clock.runFor(1000);
+  await expect(buttons.last()).toBeDisabled();
+  await page.evaluate(() => testControls.waiting[0].resolve({ state: 'playing' }));
+  await buttons.first().click();
+  await page.evaluate(() => testControls.waiting[1].reject(new Error('test')));
+  await expect(buttons.last()).toBeDisabled();
+  await page.clock.runFor(801);
+  await expect(buttons.last()).toBeEnabled();
+  assert.deepEqual(await page.evaluate(() => testControls.actions), ['next','previous']);
 });
 
 test('delayed earlier acknowledgements do not reverse the latest play/pause feedback', async t => {
@@ -117,15 +113,38 @@ test('title hover and unchanged state reports keep text, icons and row layers st
   assert.ok(frames.every(frame => frame.textStable && frame.iconStable && frame.opacity === '1' && frame.animations === 0));
 });
 
-test('automatic glass follows dynamic page color while title and controls share the same surface', async t => {
+test('automatic glass follows dynamic page color while capsule and controls share the same surface', async t => {
   const page = await fixture(t); if (!page) return;
   const root = page.locator('#sharflower-root');
   for (const [background, theme] of [['#181818', 'dark'], ['#faf7ed', 'light']]) {
     await page.evaluate(color => { document.body.style.background = color; }, background);
     await expect(root).toHaveAttribute('data-theme', theme);
     assert.equal(await root.evaluate(host => {
-      const a = getComputedStyle(host.shadowRoot.querySelector('.bubble')), b = getComputedStyle(host.shadowRoot.querySelector('.controls'));
+      const a = getComputedStyle(host.shadowRoot.querySelector('.row'),'::before'), b = getComputedStyle(host.shadowRoot.querySelector('.controls'));
       return a.background === b.background && a.backdropFilter === b.backdropFilter;
     }), true);
   }
+});
+
+test('Mac app without a public URL never reanimates its cover during repeated state reports or link resolution', async t => {
+  const page = await fixture(t); if (!page) return;
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const result = await page.evaluate(() => {
+    const { overlay, state } = testControls;
+    const cover = overlay.root.querySelector('.main-cover');
+    const track = state.self.playback.track;
+    const appleDisplay = { id: 'song-a', title: 'A', choices: [], coverUrl: document.createElement('canvas').toDataURL('image/jpeg') };
+    state.self.playback = { appleDisplay, localTitle: 'A', track: null, state: 'playing' };
+    const render = () => overlay.setState(structuredClone(state));
+    render();
+    let count = 0;
+    cover.animate = () => { count++; };
+    for (let i = 0; i < 20; i++) render();
+    const stable = count;
+    state.self.playback.track = track; render();
+    const resolved = count;
+    state.self.playback.track = null; appleDisplay.id = 'song-b'; render(); render();
+    return [stable, resolved, count];
+  });
+  assert.deepEqual(result, [0, 0, 1]);
 });

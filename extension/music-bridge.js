@@ -11,6 +11,14 @@
       if (force || encoded !== last) { last = encoded; document.dispatchEvent(new CustomEvent('sharflower:metadata', { detail: encoded })); }
     } catch { /* DOM fallback remains available if YouTube changes its player. */ }
   };
-  document.addEventListener('sharflower:request-metadata', () => publish(true));
-  setInterval(publish, 1000);
+  // The page world survives extension reloads. Stop polling when its reader goes away.
+  let timer, lastRequest;
+  document.addEventListener('sharflower:request-metadata', () => {
+    lastRequest = Date.now();
+    if (!timer) timer = setInterval(() => {
+      if (Date.now() - lastRequest > 15000) { clearInterval(timer); timer = null; return; }
+      publish();
+    }, 1000);
+    publish(true);
+  });
 })();

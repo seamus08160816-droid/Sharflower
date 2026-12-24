@@ -130,6 +130,11 @@ test('listen-along player adapters: confirmed native operations and cancellation
     });
     const result = await page.evaluate(syncPlaybackInPage, { ...args('apple-music', '2'), timing: { positionMs: 90_000, durationMs: 300_000, rate: 1, sampledAt: Date.now() - 1000 } });
     assert.equal(result.positionSynced, true); assert.equal(await page.evaluate(() => native.seekItem), '2'); assert.ok(await page.evaluate(() => native.currentPlaybackTime >= 91.2));
+    for (const hang of [false, true]) {
+      await page.evaluate(hang => { native.seekToTime = () => hang ? new Promise(() => {}) : Promise.reject(new Error('not ready')); }, hang);
+      const failed = await page.evaluate(syncPlaybackInPage, { ...args('apple-music', '2'), timing: { positionMs: 20_000, durationMs: 300_000, rate: 1, sampledAt: Date.now() } });
+      assert.deepEqual(failed, { ok: true, positionSynced: false });
+    }
   });
   await t.test('Spotify native progress input seeks the exact track without changing playback state', async () => {
     await setupSpotify();

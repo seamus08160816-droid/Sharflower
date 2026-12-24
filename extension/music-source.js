@@ -1,7 +1,7 @@
 (() => {
   if (globalThis.__sharflowerSource) return;
   globalThis.__sharflowerSource = true;
-  let metadata = null; let sequence = 0; let pending; let media; let lastState = ''; let lastSentAt = 0; let lastTiming; let readingMetadata = false;
+  let metadata = null; let sequence = 0; let pending; let lastState = ''; let lastSentAt = 0; let lastTiming; let readingMetadata = false;
   const bar = () => document.querySelector('ytmusic-player-bar');
   function buttons() {
     const root = bar();
@@ -29,34 +29,53 @@
     const timing = video && track && !ad && Number.isFinite(video.currentTime) && Number.isFinite(video.duration) && video.duration > 0 ? { positionMs: video.currentTime * 1000, durationMs: video.duration * 1000, rate: video.playbackRate || 1, sampledAt: Date.now() } : null;
     return { track, state, timing, capabilities: { sync: Boolean(metadata?.canSync && track && state !== 'unknown'), play: usable(controls.play), previous: usable(controls.previous), next: usable(controls.next) } };
   }
+  let stopped = false;
   async function report(force = false) {
+    if (stopped) return;
+    try { if (!chrome.runtime?.id) return stop(); }
+    catch { return stop(); }
+    watchPlayer();
     const data = read(); const encoded = JSON.stringify({ ...data, timing: undefined });
     const expected = lastTiming ? lastTiming.positionMs + (data.state === 'playing' ? (Date.now() - lastSentAt) * lastTiming.rate : 0) : null;
     const jumped = data.timing && lastTiming && (data.timing.rate !== lastTiming.rate || Math.abs(data.timing.positionMs - expected) > 1500);
     if (!force && encoded === lastState && !jumped && Date.now() - lastSentAt < 5000) return;
     lastState = encoded; lastSentAt = Date.now(); lastTiming = data.timing;
     try { await chrome.runtime.sendMessage({ type: 'SOURCE_REPORT', data: { ...data, sequence: ++sequence } }); }
-    catch { /* Extension reload or worker restart is recovered by the next heartbeat. */ }
+    catch (error) { if (/context invalidated/i.test(error.message)) stop(); }
   }
   function schedule() { clearTimeout(pending); pending = setTimeout(() => report(), 180); }
-  function attachMedia() {
-    const next = document.querySelector('video, audio');
-    if (media === next) return;
-    if (media) for (const event of ['playing', 'pause', 'ended', 'waiting', 'loadedmetadata', 'emptied', 'seeked', 'ratechange']) media.removeEventListener(event, schedule);
-    media = next;
-    if (media) for (const event of ['playing', 'pause', 'ended', 'waiting', 'loadedmetadata', 'emptied', 'seeked', 'ratechange']) media.addEventListener(event, schedule);
-  }
-  document.addEventListener('sharflower:metadata', event => {
+  function onMetadata(event) {
     try {
       if (typeof event.detail !== 'string' || event.detail.length > 4096) return;
       const value = JSON.parse(event.detail);
       metadata = value && /^[\w-]{11}$/.test(value.id) ? { id: value.id, title: String(value.title || '').slice(0, 200), artist: String(value.artist || '').slice(0, 200), canSync: value.canSync === true } : null;
       if (!readingMetadata) schedule();
     } catch { /* Invalid page metadata is ignored. */ }
-  });
-  new MutationObserver(() => { attachMedia(); schedule(); }).observe(document.documentElement, { childList: true, subtree: true });
-  setInterval(() => { attachMedia(); report(true); }, 5000);
-  attachMedia(); report(true);
+  }
+  document.addEventListener('sharflower:metadata', onMetadata);
+  // Observe just the player. Rediscover replaced controls at the next report.
+  const observer = new MutationObserver(schedule);
+  let watched = [];
+  function watchPlayer() {
+    const selectors = ['ytmusic-player-bar'];
+    const nodes = selectors.map(selector => document.querySelector(selector)).filter(Boolean);
+    if (nodes.length === watched.length && nodes.every((node, i) => node === watched[i])) return;
+    observer.disconnect();
+    watched = nodes;
+    for (const node of nodes) observer.observe(node, { childList: true, characterData: true, subtree: true,
+      attributes: true, attributeFilter: ['aria-label', 'src', 'href', 'disabled', 'aria-disabled', 'aria-hidden', 'data-uri', 'data-spotify-uri', 'data-context-item-uri'] });
+  }
+  const mediaEvents = ['playing', 'pause', 'ended', 'waiting', 'loadedmetadata', 'emptied', 'seeked', 'ratechange'];
+  for (const event of mediaEvents) document.addEventListener(event, schedule, true);
+  const heartbeat = setInterval(() => report(true), 5000);
+  function stop() {
+    stopped = true;
+    clearInterval(heartbeat); clearTimeout(pending);
+    observer.disconnect();
+    document.removeEventListener('sharflower:metadata', onMetadata);
+    for (const event of mediaEvents) document.removeEventListener(event, schedule, true);
+  }
+  report(true);
   const control = SharflowerSourceControls({ read, buttons, usable, position: () => document.querySelector('video, audio')?.currentTime || 0, report });
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.type === 'SOURCE_REFRESH') {

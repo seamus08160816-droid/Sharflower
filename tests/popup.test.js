@@ -70,3 +70,59 @@ test('real toolbar popup edits the avatar directly and auto-saves photo and name
   const screenshot = await popup.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile('artifacts/profile-toolbar-popup.png', Buffer.from(screenshot.data, 'base64'));
 });
+
+test('settings preserve pickers, focus before typing, and other drafts across background and save notifications', { timeout: 45_000 }, async t => {
+  const executablePath = await findChrome(); if (!executablePath) return t.skip('Chrome required');
+  const context = await chromium.launchPersistentContext('', { executablePath, headless: true,
+    ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'] });
+  let popup;
+  t.after(async () => { await popup?.detach(); await context.close(); });
+  const cdp = await context.browser().newBrowserCDPSession();
+  const { id } = await cdp.send('Extensions.loadUnpacked', { path: resolve('extension') });
+  const settings = await context.newPage();
+  await settings.goto(`chrome-extension://${id}/settings.html#settings`);
+  const source = settings.getByLabel('내 음악을 가져올 곳', { exact: true });
+  await source.focus();
+  const original = await source.elementHandle();
+  // Headless macOS dismisses OS popups immediately even on an empty page.
+  // Use Chrome's own select picker to exercise a sustained open state.
+  const supportsPicker = await source.evaluate(node => {
+    if (!node.showPicker || !CSS.supports('appearance: base-select')) return false;
+    document.styleSheets[0].insertRule('select, select::picker(select) { appearance: base-select }', document.styleSheets[0].cssRules.length);
+    node.showPicker();
+    return true;
+  });
+  if (supportsPicker) assert.ok(await original.evaluate(node => node.matches(':open')));
+  const change = async patch => {
+    const result = await settings.evaluate(patch => chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', patch }), patch);
+    assert.ok(result.ok, result.error);
+  };
+  await change({ theme: 'dark', maxVisibleFriends: 4 });
+  await expect(settings.locator('html')).toHaveAttribute('data-theme', 'dark');
+  assert.ok(await original.evaluate(node => node.isConnected && node.contains(document.activeElement)), 'open player picker must stay attached');
+  if (supportsPicker) {
+    assert.ok(await original.evaluate(node => node.matches(':open')), 'Chrome dropdown stays open during refresh');
+    await settings.keyboard.press('Escape');
+  }
+  await expect(settings.getByLabel('최대 표시 친구 수')).toHaveValue('4');
+  await settings.evaluate(() => chrome.action.openPopup());
+  const target = (await cdp.send('Target.getTargets')).targetInfos.find(info => info.url === `chrome-extension://${id}/popup.html`);
+  popup = await attachPopup(cdp, target.targetId);
+  await expect.poll(() => popup.evaluate('!!document.querySelector("[data-tab=settings]")')).toBe(true);
+  await popup.evaluate('document.querySelector("[data-tab=settings]").click()');
+  await expect.poll(() => popup.evaluate('document.querySelectorAll("select").length')).toBe(3);
+  await popup.evaluate(`document.querySelector('[data-provider=spotify]').closest('details').open=true;
+    window.inputs = [document.querySelector('.count-number'), ...document.querySelectorAll('select'), document.querySelector('[data-provider=spotify] input')]`);
+  for (let i = 0; i < 5; i++) {
+    await popup.evaluate(`inputs[${i}].focus()`);
+    const theme = i % 2 ? 'dark' : 'light';
+    await change({ theme });
+    await expect.poll(() => popup.evaluate('document.documentElement.dataset.theme')).toBe(theme);
+    assert.ok(await popup.evaluate(`inputs[${i}].isConnected && document.activeElement === inputs[${i}]`));
+  }
+  await popup.evaluate(`inputs[4].value = 'abc'; inputs[4].dispatchEvent(new Event('input', { bubbles: true }));
+    inputs[0].value = '7'; inputs[0].dispatchEvent(new Event('change', { bubbles: true }))`);
+  await expect.poll(() => popup.evaluate('inputs[0].disabled')).toBe(false);
+  assert.ok(await popup.evaluate("inputs[4].isConnected && inputs[4].value === 'abc'"));
+  await expect(settings.getByLabel('최대 표시 친구 수')).toHaveValue('7');
+});

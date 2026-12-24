@@ -7,7 +7,7 @@ const random = () => encoded(crypto.getRandomValues(new Uint8Array(32)));
 const canceled = () => new Error('Spotify 연결 정보가 변경됐어요. 다시 연결해 주세요.');
 export class SpotifyClient {
   constructor({ storage, identity, fetch: request = globalThis.fetch, now = Date.now }) {
-    Object.assign(this, { storage, identity, fetch: request, now });
+    Object.assign(this, { storage, identity, fetch: request.bind(globalThis), now });
     this.auth = {}; this.epoch = 0; this.cooldown = 0; this.writes = Promise.resolve();
   }
   async init() { this.auth = (await this.storage.get('spotifyAuth')).spotifyAuth || {}; }
@@ -152,6 +152,7 @@ export class SpotifyClient {
     await this.api(`/me/player/${state === 'playing' ? 'play' : 'pause'}?${query}`, { method: 'PUT', signal,
       ...(state === 'playing' && (changed || position != null) ? { body: { ...(changed ? { uris: [`spotify:track:${link.id}`] } : {}), ...(position != null ? { position_ms: position } : {}) } } : {}) });
     if (state === 'paused' && position != null) await this.api(`/me/player/seek?${query}&position_ms=${target()}`, { method: 'PUT', signal });
-    return { ok: true, positionSynced: position != null };
+    // A 204 acknowledges the command, not the device's actual playback.
+    return { ok: true, verifyPlayback: true, positionSynced: false };
   }
 }

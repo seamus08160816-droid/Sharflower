@@ -1,3 +1,17 @@
-:root{--sf-page:#fbf9f2;--sf-surface-background:linear-gradient(135deg,#fffef5ba,#fff8de66);--sf-surface-ink:#332d1e;--sf-surface-muted:#786f5d;--sf-surface-shadow:0 3px 14px #4234140b;--sf-hover:#ffffff80;--sf-field:#fffefa99;--sf-divider:#8d7d4926;--sf-accent:linear-gradient(135deg,#ffed9ee0,#ffe05bb3);--sf-accent-ink:#514015;--sf-soft:#f7e7ab55;--sf-danger:#a15344;--sf-radius-small:12px;--sf-radius-medium:16px;--sf-radius-large:22px;--sf-radius-pill:999px}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--sf-page:#211f1b;--sf-surface-background:linear-gradient(135deg,#353022b0,#30291f80);--sf-surface-ink:#faf5df;--sf-surface-muted:#c1b69e;--sf-surface-shadow:0 4px 16px #00000015;--sf-hover:#ffffff18;--sf-field:#ffffff0d;--sf-divider:#d9cba52b;--sf-accent:linear-gradient(135deg,#806c2edb,#64501eab);--sf-accent-ink:#fff0b5;--sf-soft:#e9cc5820;--sf-danger:#f4b5a7;color-scheme:dark}}
-:root[data-theme="dark"]{--sf-page:#211f1b;--sf-surface-background:#352d20b0;--sf-surface-ink:#faf5df;--sf-surface-muted:#c1b69e;--sf-surface-shadow:0 4px 16px #00000015;--sf-hover:#ffffff18;--sf-field:#ffffff0d;--sf-divider:#d9cba52b;--sf-accent:linear-gradient(135deg,#806c2edb,#64501eab);--sf-accent-ink:#fff0b5;--sf-soft:#e9cc5820;--sf-danger:#f4b5a7;color-scheme:dark}
+:root {
+  color-scheme:dark;
+  --sf-page:#1e2130; --sf-surface-ink:#f3f5fc; --sf-surface-muted:#bec4d6;
+  --sf-surface-background:linear-gradient(145deg,#c9d4fa26,#b7bee018);
+  --sf-surface-shadow:inset 0 1.3px 1px #ecf1ff70,inset 0 -1px 1px #bfccec42,inset 1px 0 1px #fff2,inset -1px 0 1px #fff2,0 6px 16px #080b201c;
+  --sf-hover:#ffffff24; --sf-field:#11152855; --sf-divider:#dfe6ff26;
+  --sf-accent:linear-gradient(150deg,#ffffffed,#d3def5c9); --sf-accent-ink:#1f2435;
+  --sf-soft:#eaf0ff17; --sf-danger:#ffacba;
+  --sf-radius-small:16px; --sf-radius-medium:22px; --sf-radius-large:29px; --sf-radius-pill:999px
+}
+:root[data-theme="light"]{
+  color-scheme:light; --sf-page:#e1e6f1; --sf-surface-ink:#20273a; --sf-surface-muted:#50596c;
+  --sf-surface-background:linear-gradient(140deg,#ffffffaa,#ffffff50);
+  --sf-surface-shadow:inset 0 1px 1px white,inset 0 -1px 2px #fff9,0 5px 18px #34476116;
+  --sf-hover:#ffffff99; --sf-field:#ffffff80; --sf-divider:#36405b26;
+  --sf-accent:linear-gradient(155deg,#fff,#f4f6ffba); --sf-soft:#445b8914; --sf-danger:#a3374b
+}

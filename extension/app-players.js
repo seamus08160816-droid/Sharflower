@@ -101,7 +101,7 @@ export class AppPlayers {
   }
   async search(source, job) {
     if (source.provider !== 'spotify') throw new Error('이 앱에서는 다른 플랫폼의 곡을 찾을 수 없어요.');
-    return this.spotify.search(job.track, job.controller.signal);
+    return this.spotify.search(job.query || job.track, job.controller.signal);
   }
   async focus(source) {
     if (source.provider === 'atelier') return this.atelier.focus(source);

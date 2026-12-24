@@ -1,3 +1,20 @@
+const ui = SharflowerI18n.create();
+const { t } = ui;
+const staticLabels = [...document.querySelectorAll('title,h1,.setup>p:not([id]),li,#close,#settings')]
+  .map(node => [node, node.textContent]);
+function localize() {
+  document.documentElement.lang = ui.use(state?.settings?.uiLanguage);
+  for (const [node, key] of staticLabels) if (node.textContent !== t(key)) node.textContent = t(key);
+  if (floatingWindow && !floatingWindow.closed && empty) {
+    const doc = floatingWindow.document;
+    doc.documentElement.lang = ui.language;
+    if (doc.title !== t('Sharflower · 항상 위')) doc.title = t('Sharflower · 항상 위');
+    const close = doc.querySelector('button');
+    close.textContent = t('닫기');
+    close.setAttribute('aria-label', t('항상 위 창 닫기'));
+    empty.textContent = t('음악을 재생하거나 친구를 방에 초대해 보세요.');
+  }
+}
 const openButton = document.querySelector('#open');
 const closeButton = document.querySelector('#close');
 const status = document.querySelector('#window-status');
@@ -13,24 +30,25 @@ let refreshAgain = false;
 
 async function request(type, payload = {}) {
   const result = await chrome.runtime.sendMessage({ type, ...payload });
-  if (!result?.ok) throw new Error(result?.error || '확장 프로그램에 다시 연결해 주세요.');
+  if (!result?.ok) throw new Error(result?.error || t('확장 프로그램에 다시 연결해 주세요.'));
   return result.data;
 }
-function showError(error) { errorBox.textContent = error.message || String(error); errorBox.hidden = false; }
+function showError(error) { errorBox.textContent = ui.status(error.message) || String(error); errorBox.hidden = false; }
 function update() {
+  localize();
   document.documentElement.dataset.theme = state?.settings?.theme || 'auto';
   if (floatingWindow && !floatingWindow.closed) floatingWindow.document.documentElement.dataset.theme = state?.settings?.theme || 'auto';
   const supported = Boolean(window.documentPictureInPicture?.requestWindow);
   const isOpen = Boolean(floatingWindow && !floatingWindow.closed);
   openButton.disabled = opening || !supported || !state?.self;
-  openButton.textContent = isOpen ? '항상 위 창으로 이동' : '항상 위 창 열기';
+  openButton.textContent = isOpen ? t('항상 위 창으로 이동') : t('항상 위 창 열기');
   closeButton.hidden = !isOpen;
-  status.textContent = isOpen ? '다른 앱 위에 음악 창을 표시하고 있어요.' : '창이 닫혀 있어요.';
-  document.querySelector('#summary').textContent = !state?.self ? '먼저 Sharflower 설정에서 이름을 입력하고 연결해 주세요.' :
-    `${state.room?.name || '참여한 방 없음'} · ${state.self.playback?.track?.title || '음악을 먼저 재생해 주세요.'}`;
-  if (!supported) showError(new Error('이 환경에서는 항상 위 창을 지원하지 않아요. 데스크톱 Chrome에서 열어 주세요.'));
+  status.textContent = isOpen ? t('다른 앱 위에 음악 창을 표시하고 있어요.') : t('창이 닫혀 있어요.');
+  document.querySelector('#summary').textContent = !state?.self ? t('먼저 Sharflower 설정에서 이름을 입력하고 연결해 주세요.') :
+    `${state.room?.name || t('참여한 방 없음')} · ${state.self.playback?.track?.title || t('음악을 먼저 재생해 주세요.')}`;
+  if (!supported) showError(new Error(t('이 환경에서는 항상 위 창을 지원하지 않아요. 데스크톱 Chrome에서 열어 주세요.')));
   if (!isOpen || !overlay || !state) return;
-  caption.textContent = state.connected ? state.room?.name || '연결됨' : '재연결 중';
+  caption.textContent = state.connected ? state.room?.name || t('연결됨') : t('재연결 중');
   overlay.setState({ ...state, active: true, settings: { ...state.settings, overlayEnabled: true } });
   empty.hidden = Boolean(overlay.rows.size || state.settings?.overlayMinimized);
 }
@@ -68,8 +86,8 @@ async function openFloating() {
       try { target.resizeTo(320 + Math.max(0, target.outerWidth - target.innerWidth), target.outerHeight); } catch { /* Responsive controls remain available if the browser limits resizing. */ }
     };
     target.addEventListener('resize', keepUsableWidth);
-    target.document.title = 'Sharflower · 항상 위';
-    target.document.documentElement.lang = 'ko';
+    target.document.title = t('Sharflower · 항상 위');
+    target.document.documentElement.lang = ui.language;
     target.document.documentElement.dataset.floating = 'true';
     const style = target.document.createElement('style');
     const stylesheetText = sheet => [...sheet.cssRules].map(rule => rule.styleSheet ? stylesheetText(rule.styleSheet) : rule.cssText).join('\n');
@@ -77,12 +95,15 @@ async function openFloating() {
     target.document.head.append(style);
     const header = target.document.createElement('header'); header.className = 'pip-header';
     const label = target.document.createElement('span'); label.className = 'pip-caption';
-    const brand = target.document.createElement('strong'); brand.textContent = '✳ sharflower';
+    const brand = target.document.createElement('strong'); const logo = target.document.createElement('img');
+    logo.src = chrome.runtime.getURL('icons/icon-48.png');
+    logo.width = logo.height = 18;
+    logo.alt = 'Sharflower'; brand.append(logo);
     caption = target.document.createElement('span'); caption.className = 'pip-status';
-    const close = target.document.createElement('button'); close.type = 'button'; close.textContent = '닫기'; close.setAttribute('aria-label', '항상 위 창 닫기');
+    const close = target.document.createElement('button'); close.type = 'button'; close.textContent = t('닫기'); close.setAttribute('aria-label', t('항상 위 창 닫기'));
     close.addEventListener('click', () => target.close());
     label.append(brand, caption); header.append(label, close);
-    empty = target.document.createElement('p'); empty.className = 'pip-empty'; empty.textContent = '음악을 재생하거나 친구를 방에 초대해 보세요.';
+    empty = target.document.createElement('p'); empty.className = 'pip-empty'; empty.textContent = t('음악을 재생하거나 친구를 방에 초대해 보세요.');
     target.document.body.append(header, empty);
     target.addEventListener('pagehide', () => {
       if (floatingWindow !== target) return;
@@ -93,7 +114,7 @@ async function openFloating() {
     update();
   } catch (error) {
     target?.close();
-    showError(new Error(error.name === 'NotAllowedError' ? '항상 위 창 열기 버튼을 직접 눌러 주세요.' : error.message || '항상 위 창을 열지 못했어요.'));
+    showError(new Error(error.name === 'NotAllowedError' ? t('항상 위 창 열기 버튼을 직접 눌러 주세요.') : error.message || t('항상 위 창을 열지 못했어요.')));
   } finally { opening = false; update(); }
 }
 openButton.addEventListener('click', openFloating);
@@ -104,5 +125,6 @@ chrome.runtime.onMessage.addListener(message => {
   if (message.type === 'REACTION_EVENTS') overlay?.receiveReactions(message.events);
 });
 window.addEventListener('pagehide', () => floatingWindow?.close());
+update();
 setInterval(refresh, 15_000);
 refresh();
