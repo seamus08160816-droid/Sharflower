@@ -512,6 +512,11 @@ async function handle(message, sender) {
     } finally { queueBusy = false; }
   }
   if (message.type === 'OPEN_SETTINGS') {
+    if (message.profile && message.profile === snapshot.self?.id &&
+        sender.tab?.id && sender.frameId === 0 && /^https?:/.test(sender.url)) {
+      if (!await togglePanel(sender.tab.id, 'profile')) throw new Error('패널을 열 수 없습니다.');
+      return null;
+    }
     const url = new URL(chrome.runtime.getURL('settings.html'));
     if (message.profile) url.searchParams.set('profile', String(message.profile));
     if (message.tab) url.hash = String(message.tab);

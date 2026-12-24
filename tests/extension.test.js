@@ -93,6 +93,16 @@ test('native extension: real manifest, settings, music adapter, room sharing, an
   await expect(observer.getByRole('dialog', { name: '내 곡 추천' }).getByRole('button', { name: '현재 곡 추천', exact: true })).toBeEnabled();
   assert.equal(await settings.evaluate(async () => (await chrome.tabs.query({})).length), tabCount);
   await observer.keyboard.press('Escape');
+  const profileUrl = `chrome-extension://${id}/panel.html#profile`;
+  await observerOwn.locator('.avatar').click();
+  await expect.poll(() => !!observer.frame({ url: profileUrl })).toBe(true);
+  const profilePanel = observer.frame({ url: profileUrl });
+  await expect(profilePanel.locator('#pane')).toHaveAttribute('data-pane', 'profile');
+  await expect(profilePanel.getByLabel('이름', { exact: true })).toHaveValue('나');
+  await expect(profilePanel.getByLabel('프로필 사진', { exact: true })).toBeVisible();
+  assert.equal(await settings.evaluate(async () => (await chrome.tabs.query({})).length), tabCount);
+  await profilePanel.locator('.panel-close').click();
+  await expect.poll(() => !!observer.frame({ url: profileUrl })).toBe(false);
   await observer.close();
   await settings.bringToFront();
   const api = async (path, token, method = 'GET', body) => {

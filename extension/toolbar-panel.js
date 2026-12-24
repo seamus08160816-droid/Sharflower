@@ -2,7 +2,8 @@
 function mountPanel(url, nonce) {
   if (globalThis.sharflowerDismissPanel) {
     globalThis.sharflowerDismissPanel();
-    return true;
+    // Toolbar clicks toggle. A direct profile request must always open its destination.
+    if (!new URL(url).hash) return true;
   }
   if (!document.documentElement) return false;
   const host = document.createElement('div');
@@ -59,13 +60,14 @@ function mountPanel(url, nonce) {
   });
 }
 
-export async function togglePanel(tabId) {
+export async function togglePanel(tabId, initialTab = 'room') {
+  const path = initialTab === 'profile' ? 'panel.html#profile' : 'panel.html';
   const nonce = crypto.randomUUID();
   const key = 'panel:' + tabId;
   await chrome.storage.session.set({ [key]: { nonce, expires: Date.now() + 10000 } });
   try {
     const [injection] = await chrome.scripting.executeScript({
-      target: { tabId }, injectImmediately: true, func: mountPanel, args: [chrome.runtime.getURL('panel.html'), nonce]
+      target: { tabId }, injectImmediately: true, func: mountPanel, args: [chrome.runtime.getURL(path), nonce]
     });
     return injection?.result === true;
   } catch { return false; }
